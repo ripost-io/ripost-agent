@@ -1,0 +1,44 @@
+ripost:
+  url: https://api.ripost.io
+  # Jeton de l'agent (affiché une fois par Ripost), ou Secret existant (clé « token »)
+  token: ""
+  existingSecret: ""
+# Nom du cluster affiché dans Ripost
+cluster: ""
+# Espaces de noms suivis ; vide : tous sauf ceux du système et excludeNamespaces
+namespaces: []
+excludeNamespaces: []
+# Préfixes des registres d'images attendus ; vide : pas de contrôle d'origine
+registries: []
+intervals:
+  heartbeat: 60
+  state: 300
+  images: 3600
+
+falco:
+  # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
+  namespaces: [falco]
+  # Jeton que falcosidekick présente (en-tête X-Ripost-Token) ; vide : pas de contrôle
+  token: ""
+
+image:
+  repository: ghcr.io/ripost-io/ripost-agent
+  tag: ""
+  pullPolicy: IfNotPresent
+
+resources:
+  requests: {cpu: 20m, memory: 128Mi}
+  limits: {memory: 384Mi}
+
+# File d'attente des événements : emptyDir par défaut, volume persistant si
+# storageClass ou existingClaim est donné
+persistence:
+  enabled: false
+  size: 256Mi
+  storageClass: ""
+
+networkPolicy:
+  enabled: true
+
+nodeSelector: {}
+tolerations: []

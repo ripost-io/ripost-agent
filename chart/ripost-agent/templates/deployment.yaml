@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ripost-agent.name" . }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "ripost-agent.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "ripost-agent.selector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "ripost-agent.name" . }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - {name: RIPOST_URL, value: {{ .Values.ripost.url | quote }}}
+            - name: RIPOST_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: token}}
+            - name: RIPOST_FALCO_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: falco-token, optional: true}}
+            - {name: RIPOST_CLUSTER, value: {{ .Values.cluster | quote }}}
+            - {name: RIPOST_NAMESPACES, value: {{ join "," .Values.namespaces | quote }}}
+            - {name: RIPOST_EXCLUDE_NAMESPACES, value: {{ join "," .Values.excludeNamespaces | quote }}}
+            - {name: RIPOST_REGISTRIES, value: {{ join "," .Values.registries | quote }}}
+            - {name: RIPOST_HEARTBEAT_EVERY, value: {{ .Values.intervals.heartbeat | quote }}}
+            - {name: RIPOST_STATE_EVERY, value: {{ .Values.intervals.state | quote }}}
+            - {name: RIPOST_IMAGES_EVERY, value: {{ .Values.intervals.images | quote }}}
+            - {name: RIPOST_SPOOL_DIR, value: /var/lib/ripost-agent}
+          ports:
+            - {name: http, containerPort: 8080}
+          # Sonde par commande : indépendante des NetworkPolicy du cluster
+          livenessProbe:
+            exec:
+              command: [python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: spool, mountPath: /var/lib/ripost-agent}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: spool
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim: {claimName: {{ include "ripost-agent.name" . }}}
+          {{- else }}
+          emptyDir: {sizeLimit: {{ .Values.persistence.size }}}
+          {{- end }}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}

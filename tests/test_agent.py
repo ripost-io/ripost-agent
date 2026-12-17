@@ -1,0 +1,79 @@
+import json
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+from ripost_agent.client import Client, RipostError
+from ripost_agent.config import Config
+from ripost_agent.main import Agent, make_handler
+
+
+class FakeKube:
+    def version(self):
+        return "v1.32"
+
+    def namespaces(self):
+        return ["app"]
+
+    def state(self):
+        return {"pods": [], "deployments": [], "cronjobs": [], "jobs": [], "missing": ["metrics-server"]}
+
+    def trivy(self):
+        return None
+
+
+class FakeClient(Client):
+    def __init__(self, spool_dir, fail=False):
+        super().__init__("https://ripost.test", "ra_x", spool_dir)
+        self.sent, self.fail = [], fail
+
+    def post(self, path, body):
+        if self.fail:
+            raise RipostError("injoignable")
+        self.sent.append((path, body))
+        return {"ok": True}
+
+
+def test_evenements_gardes_tant_que_ripost_est_injoignable(tmp_path):
+    client = FakeClient(str(tmp_path), fail=True)
+    client.queue([{"n": i} for i in range(3)])
+    with pytest.raises(RipostError):
+        client.flush()
+    assert client.pending() == 3
+    client.fail = False
+    assert client.flush() == 3 and client.pending() == 0
+    assert client.sent[0] == ("events", {"events": [{"n": 0}, {"n": 1}, {"n": 2}]})
+
+
+def test_releves_envoyes(tmp_path):
+    client = FakeClient(str(tmp_path))
+    agent = Agent(Config(token="ra_x", spool_dir=str(tmp_path)), kube=FakeKube(), client=client)
+    agent.run_state()
+    agent.run_images()
+    agent.heartbeat()
+    paths = [p for p, _ in client.sent]
+    assert paths == ["findings", "heartbeat"]           # pas de Trivy Operator : rien pour les images
+    assert client.sent[0][1] == {"collector": "state", "observations": [], "missing": ["metrics-server"]}
+    assert client.sent[1][1]["collectors"]["images"]["trivy_operator"] is False
+
+
+def test_point_d_entree_falco(tmp_path):
+    agent = Agent(Config(token="ra_x", spool_dir=str(tmp_path), falco_token="f"), kube=FakeKube(),
+                  client=FakeClient(str(tmp_path)))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(agent))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/falco"
+
+    def post(token):
+        req = urllib.request.Request(url, data=json.dumps({"rule": "r", "priority": "Notice"}).encode(),
+                                     headers={"X-Ripost-Token": token, "Content-Type": "application/json"})
+        try:
+            return urllib.request.urlopen(req).status
+        except urllib.error.HTTPError as e:
+            return e.code
+    assert post("mauvais") == 401
+    assert post("f") == 202
+    assert agent.client.pending() == 1
+    server.shutdown()

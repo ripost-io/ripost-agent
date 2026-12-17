@@ -1,0 +1,45 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "ripost-agent.name" . }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+---
+# Lecture seule, et seulement ce que l'agent lit. Jamais les Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "ripost-agent.name" . }}-lecture
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, namespaces]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list]
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list]
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: [aquasecurity.github.io]
+    resources: [vulnerabilityreports, exposedsecretreports]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "ripost-agent.name" . }}-lecture
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "ripost-agent.name" . }}-lecture
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "ripost-agent.name" . }}
+    namespace: {{ .Release.Namespace }}
