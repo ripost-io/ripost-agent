@@ -103,3 +103,46 @@ def test_agent_evenements_recus_alimentent_les_reflexes(tmp_path):
     sent = client.sent[-1][1]["events"]
     assert [e["event_type"] for e in sent] == ["HONEYPOT_CANARY", "REFLEX_OBSERVED"]
     assert agent.health["reflexes"]["observed"] == 1
+
+
+STATE = [
+    {"name": "memoire", "action": "raise_memory", "on": ["OOMKilled"], "factor": 1.5, "max_memory": "4Gi"},
+    {"name": "redemarrer", "action": "restart", "on": ["CrashLoopBackOff", "Restarts"], "min_restarts": 3},
+    {"name": "relancer", "action": "rerun_cronjob", "on": ["CronJobFailed"],
+     "exclude_workloads": ["ivakeel-monitoring-remediation"]},
+]
+
+
+def obs(reason, kind="Deployment", workload="web", container="web", **details):
+    return {"namespace": "app", "kind": kind, "workload": workload, "container": container, "reason": reason,
+            "message": "m", "details": details}
+
+
+def test_memoire_arrondie_et_plafonnee():
+    assert reflexes.new_memory_limit("2Gi", 1.5, "4Gi") == "3072Mi"
+    assert reflexes.new_memory_limit("1000Mi", 1.5, "4Gi") == "1536Mi"
+    assert reflexes.new_memory_limit("3Gi", 1.5, "4Gi") == "4096Mi"
+    assert reflexes.new_memory_limit("4Gi", 1.5, "4Gi") is None
+    assert reflexes.new_memory_limit(None, 1.5, "4Gi") is None
+
+
+def test_reflexes_d_etat():
+    r = reflexes.Reflexes(reflexes.compile_rules(STATE), "legal-prod")
+    observations = [
+        obs("OOMKilled", memory_limit="2Gi"),
+        obs("OOMKilled", kind="StatefulSet", workload="db", memory_limit="1Gi"),   # pas un Deployment
+        obs("Restarts", workload="api", restart_count=5),
+        obs("CrashLoopBackOff", workload="worker", restart_count=2),               # sous le seuil
+        obs("CronJobFailed", kind="CronJob", workload="sync", container=None, job="sync-123"),
+        obs("CronJobFailed", kind="CronJob", workload="ivakeel-monitoring-remediation", container=None, job="x"),
+        obs("NoLivenessProbe"),
+    ]
+    decisions = r.observe_state(observations, NOW)
+    got = {d["details"]["réflexe"]: (d["details"]["cible"], d["details"]["raison"]) for d in decisions}
+    assert got == {"memoire": ("app/Deployment/web/web", "mémoire 2Gi → 3072Mi"),
+                   "redemarrer": ("app/Deployment/api/web", "5 redémarrages (Restarts)"),
+                   "relancer": ("app/CronJob/sync", "dernier passage en échec (sync-123)")}
+    # Même relevé 5 min plus tard : rien de nouveau
+    assert r.observe_state(observations, NOW + timedelta(minutes=5)) == []
+    # Les réflexes d'état ne sont pas évalués sur les événements
+    assert r.evaluate(NOW) == []

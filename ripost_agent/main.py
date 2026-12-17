@@ -88,6 +88,9 @@ class Agent:
                                      self.config.no_probe_annotations)
         result = self.client.post("findings", {"collector": "state", "observations": observations,
                                                "missing": data.get("missing", [])})
+        decisions = self.reflexes.observe_state(observations)
+        if decisions:
+            self.client.queue(decisions)
         self.health["state"] = {"at": _now(), "observations": len(observations), "result": result}
 
     def run_images(self) -> None:

@@ -21,12 +21,21 @@ Règle (valeur `reflexes` du chart, JSON) :
 Une règle `ban_ip` groupe toujours par adresse IP et n'en retient que les
 publiques. Une décision (règle, cible) n'est rapportée qu'une fois par
 `duration_hours` (24 h par défaut).
+
+Réflexes d'état, évalués sur les relevés de l'état du cluster (5 min) :
+    {"name": "memoire", "action": "raise_memory", "on": ["OOMKilled"],
+     "factor": 1.5, "max_memory": "4Gi", "kinds": ["Deployment"]}
+    {"name": "redemarrer", "action": "restart", "on": ["CrashLoopBackOff", "Restarts"],
+     "min_restarts": 3, "kinds": ["Deployment"]}
+    {"name": "relancer", "action": "rerun_cronjob", "on": ["CronJobFailed"],
+     "exclude_workloads": ["ma-tache"]}
 """
 from __future__ import annotations
 
 import hashlib
 import ipaddress
 import logging
+import math
 import threading
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -37,6 +46,8 @@ log = logging.getLogger("ripost-agent")
 KEEP = timedelta(hours=24)
 MAX_EVENTS = 50000
 MODES = ("observation",)
+STATE_ACTIONS = ("raise_memory", "restart", "rerun_cronjob")
+MI = 1024 ** 2
 # Sorties partagées par beaucoup d'utilisateurs : les bannir bloquerait des
 # clients légitimes. Cloudflare WARP / iCloud Private Relay et les plages de
 # proxy Cloudflare (https://www.cloudflare.com/ips-v4/ et ips-v6/).
@@ -93,17 +104,37 @@ class RuleError(ValueError):
     pass
 
 
+def new_memory_limit(current: Optional[str], factor: float, ceiling: Optional[str]) -> Optional[str]:
+    """×factor arrondi au multiple de 64 Mi supérieur, plafonné ; None si inconnue ou déjà au plafond"""
+    from .state import parse_quantity
+    now_b, cap_b = parse_quantity(current), parse_quantity(ceiling or "4Gi")
+    if not now_b or not cap_b or now_b >= cap_b:
+        return None
+    new_mi = min(cap_b / MI, math.ceil(now_b / MI * factor / 64) * 64)
+    return f"{int(new_mi)}Mi"
+
+
 def compile_rules(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     rules = []
     for r in raw or []:
+        mode = (r.get("mode") if isinstance(r, dict) else None) or "observation"
+        if isinstance(r, dict) and r.get("action") in STATE_ACTIONS:
+            if not r.get("name") or not r.get("on"):
+                raise RuleError(f"réflexe d'état incomplet (name, on) : {r!r}")
+            if mode not in MODES:
+                raise RuleError(f"réflexe {r['name']} : mode {mode!r} non disponible dans cette version (observation seulement)")
+            rules.append({**r, "mode": mode, "state": True, "on": set(r["on"]), "triggers": [],
+                          "duration": timedelta(hours=int(r.get("duration_hours") or 24)),
+                          "max_per_hour": int(r.get("max_per_hour") or 0)})
+            continue
         if not isinstance(r, dict) or not r.get("name") or not r.get("action") or not r.get("triggers"):
             raise RuleError(f"réflexe incomplet (name, action, triggers) : {r!r}")
-        mode = r.get("mode") or "observation"
         if mode not in MODES:
             raise RuleError(f"réflexe {r['name']} : mode {mode!r} non disponible dans cette version (observation seulement)")
         action = str(r["action"])
         if action != "ban_ip" and not action.startswith("app:"):
-            raise RuleError(f"réflexe {r['name']} : action {action!r} inconnue (ban_ip ou app:<nom>)")
+            raise RuleError(f"réflexe {r['name']} : action {action!r} inconnue "
+                            f"(ban_ip, app:<nom>, {', '.join(STATE_ACTIONS)})")
         triggers = []
         for t in r["triggers"]:
             types = {str(x).upper() for x in t.get("event_types") or []}
@@ -132,9 +163,46 @@ class Reflexes:
 
     def summary(self) -> List[Dict[str, Any]]:
         return [{"name": r["name"], "action": r["action"], "mode": r["mode"],
+                 **({"on": sorted(r["on"])} if r.get("state") else {}),
                  "triggers": [{"event_types": sorted(t["event_types"]), "threshold": t["threshold"],
                                "window_minutes": int(t["window"].total_seconds() // 60)} for t in r["triggers"]]}
                 for r in self.rules]
+
+    def observe_state(self, observations: List[Dict[str, Any]], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """Réflexes d'état sur un relevé de l'état du cluster"""
+        now = now or datetime.now(timezone.utc)
+        out = []
+        for rule in (r for r in self.rules if r.get("state")):
+            for o in observations:
+                found = self._state_target(rule, o)
+                if found:
+                    out += self._decide(rule, *found, now)
+        return out
+
+    def _state_target(self, rule, o):
+        if o.get("reason") not in rule["on"] or o.get("workload") in set(rule.get("exclude_workloads") or []):
+            return None
+        kinds = rule.get("kinds") or (["CronJob"] if rule["action"] == "rerun_cronjob" else ["Deployment"])
+        if o.get("kind") not in kinds:
+            return None
+        details = o.get("details") or {}
+        target = f"{o.get('namespace')}/{o.get('kind')}/{o.get('workload')}" + (
+            f"/{o['container']}" if o.get("container") else "")
+        data = {"raison du constat": o.get("reason"), "constat": (o.get("message") or "")[:200]}
+        if rule["action"] == "raise_memory":
+            after = new_memory_limit(details.get("memory_limit"), float(rule.get("factor") or 1.5),
+                                     rule.get("max_memory"))
+            if not after:
+                return None
+            data.update({"limite actuelle": details.get("memory_limit"), "nouvelle limite": after})
+            return target, f"mémoire {details.get('memory_limit')} → {after}", data
+        if rule["action"] == "restart":
+            if int(details.get("restart_count") or 0) < int(rule.get("min_restarts") or 3):
+                return None
+            data["redémarrages"] = details.get("restart_count")
+            return target, f"{details.get('restart_count')} redémarrages ({o.get('reason')})", data
+        data["tâche en échec"] = details.get("job")
+        return target, f"dernier passage en échec ({details.get('job')})", data
 
     def add(self, event: Dict[str, Any]) -> None:
         if not self.rules or not event.get("event_type"):
@@ -157,20 +225,25 @@ class Reflexes:
             del self.decided[key]
         out = []
         for rule in self.rules:
+            if rule.get("state"):
+                continue
             for target, reason, data in self._targets(rule, events, now):
-                key = (rule["name"], target)
-                if key in self.decided and self.decided[key] > now - rule["duration"]:
-                    continue
-                self.decided[key] = now
-                done = self.recent[rule["name"]]
-                while done and done[0] < now - timedelta(hours=1):
-                    done.popleft()
-                capped = bool(rule["max_per_hour"]) and len(done) >= rule["max_per_hour"]
-                if not capped:
-                    done.append(now)
-                self.stats["capped" if capped else "observed"] += 1
-                out.append(self._event(rule, target, reason, data, capped, now))
+                out += self._decide(rule, target, reason, data, now)
         return out
+
+    def _decide(self, rule, target, reason, data, now) -> List[Dict[str, Any]]:
+        key = (rule["name"], target)
+        if key in self.decided and self.decided[key] > now - rule["duration"]:
+            return []
+        self.decided[key] = now
+        done = self.recent[rule["name"]]
+        while done and done[0] < now - timedelta(hours=1):
+            done.popleft()
+        capped = bool(rule["max_per_hour"]) and len(done) >= rule["max_per_hour"]
+        if not capped:
+            done.append(now)
+        self.stats["capped" if capped else "observed"] += 1
+        return [self._event(rule, target, reason, data, capped, now)]
 
     def _targets(self, rule, events, now):
         found: Dict[str, Tuple[str, Dict[str, Any]]] = {}
