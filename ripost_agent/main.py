@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, events, falco, ingress, reflexes, sentry, state
+from . import __version__, actions, events, falco, ingress, reflexes, sentry, state
 from .client import Client, RipostError
 from .config import Config
 
@@ -59,8 +59,10 @@ class Agent:
         self.patterns = ingress.compile_patterns(config.log_patterns)
         # Configuration fautive : réflexes coupés et erreur signalée, l'agent continue
         self.reflexes_error = None
+        self.executor = actions.Executor(kube, config.actions)
+        self.pending_path = os.path.join(config.spool_dir, "proposals.json")
         try:
-            rules = reflexes.compile_rules(config.reflexes)
+            rules = reflexes.compile_rules(config.reflexes, self.executor.enabled)
         except (reflexes.RuleError, ValueError) as e:
             log.error("réflexes désactivés : %s", e)
             self.reflexes_error, rules = str(e)[:500], []
@@ -88,9 +90,7 @@ class Agent:
                                      self.config.no_probe_annotations)
         result = self.client.post("findings", {"collector": "state", "observations": observations,
                                                "missing": data.get("missing", [])})
-        decisions = self.reflexes.observe_state(observations)
-        if decisions:
-            self.client.queue(decisions)
+        self.handle(self.reflexes.observe_state(observations))
         self.health["state"] = {"at": _now(), "observations": len(observations), "result": result}
 
     def run_images(self) -> None:
@@ -146,10 +146,85 @@ class Agent:
                                   "matches": result["matches"], "events": len(result["events"])}
 
     def run_reflexes(self) -> None:
-        decisions = self.reflexes.evaluate()
-        if decisions:
-            self.client.queue(decisions)
-        self.health["reflexes"] = {"at": _now(), "rules": len(self.reflexes.rules), **self.reflexes.stats}
+        self.handle(self.reflexes.evaluate())
+        now = datetime.now(timezone.utc)
+        try:
+            expired = self.executor.expire_bans(now)
+        except Exception as e:  # noqa: BLE001
+            log.warning("bannissements échus non retirés (%s)", type(e).__name__)
+            expired = []
+        if expired:
+            self.client.queue([{"type": "security", "event_id": f"unban-{now.strftime('%Y%m%d%H%M')}",
+                                "timestamp": now.isoformat(), "microservice": "ripost-agent",
+                                "event_type": "REFLEX_EXPIRED", "outcome": "success",
+                                "details": {"action": "ban_ip", "cibles levées": expired, "source": "agent"}}])
+        self.health["reflexes"] = {"at": _now(), "rules": len(self.reflexes.rules), **self.reflexes.stats,
+                                   "pending": len(self._pending())}
+
+    def handle(self, decisions) -> None:
+        """Décisions des réflexes : auto exécutées, propositions gardées, toutes rapportées"""
+        if not decisions:
+            return
+        pending = self._pending()
+        for d in decisions:
+            if d["event_type"] == "REFLEX_AUTO":
+                self._execute(d)
+            elif d["event_type"] == "REFLEX_PROPOSED":
+                pending[d["event_id"]] = d
+        self._save_pending(pending)
+        self.client.queue(decisions)
+
+    def _execute(self, decision, approved_by: Optional[str] = None) -> Dict[str, Any]:
+        d = decision["details"]
+        now = datetime.now(timezone.utc)
+        try:
+            result, ok = self.executor.run(d["action"], d["cible"], d, now), True
+        except Exception as e:  # noqa: BLE001 — un échec est rapporté, jamais retenté seul
+            result, ok = f"{type(e).__name__}: {e}"[:300], False
+        log.info("réflexe %s sur %s : %s", d.get("réflexe"), d.get("cible"), result)
+        decision["event_type"] = "REFLEX_EXECUTED" if ok else "REFLEX_FAILED"
+        decision["outcome"] = "success" if ok else "failure"
+        d["résultat"] = result
+        d["exécuté le"] = now.isoformat()
+        if approved_by:
+            d["approuvé par"] = approved_by
+        return decision
+
+    def run_approvals(self) -> None:
+        """Propositions approuvées dans Ripost : exécutées si elles viennent bien d'ici"""
+        pending = self._pending()
+        if not pending:
+            return
+        now = datetime.now(timezone.utc)
+        for event_id, d in list(pending.items()):
+            if datetime.fromisoformat(d["timestamp"]) < now - reflexes.KEEP:
+                del pending[event_id]          # proposition expirée sans réponse
+        approved = self.client.get("approvals").get("approved") or []
+        done = []
+        for item in approved:
+            decision = pending.pop(item.get("event_id"), None)
+            if decision is None:
+                continue                       # inconnue ici : Ripost ne peut pas inventer d'action
+            result = self._execute(dict(decision, details=dict(decision["details"])), item.get("by") or "?")
+            result["event_id"] = "exe-" + decision["event_id"][4:]
+            result["details"]["décision"] = decision["event_id"]
+            done.append(result)
+        self._save_pending(pending)
+        if done:
+            self.client.queue(done)
+
+    def _pending(self) -> Dict[str, Any]:
+        try:
+            with open(self.pending_path, encoding="utf-8") as f:
+                return json.load(f)
+        except (FileNotFoundError, ValueError):
+            return {}
+
+    def _save_pending(self, pending: Dict[str, Any]) -> None:
+        tmp = f"{self.pending_path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(pending, f)
+        os.replace(tmp, self.pending_path)
 
     def receive_sentry(self, store: bool, body: bytes, encoding: Optional[str], auth: Optional[str],
                        query_key: Optional[str]) -> Tuple[int, Dict[str, Any]]:
@@ -223,7 +298,8 @@ class Agent:
     def loop(self) -> None:
         tasks = [(self.heartbeat, self.config.heartbeat_every), (self.run_state, self.config.state_every),
                  (self.run_images, self.config.images_every), (self.run_ingress, self.config.ingress_every),
-                 (self.run_reflexes, 60), (self.client.flush, 10), (self.watch_ripost, 60)]
+                 (self.run_reflexes, 60), (self.run_approvals, 60), (self.client.flush, 10),
+                 (self.watch_ripost, 60)]
         due = {fn: 0.0 for fn, _ in tasks}
         while not self.stop.is_set():
             for fn, every in tasks:

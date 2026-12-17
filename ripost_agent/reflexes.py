@@ -2,10 +2,14 @@
 Réflexes : règles locales évaluées chaque minute sur les événements de
 sécurité que l'agent a reçus (applications) ou produits (ingress).
 
-Cette version ne connaît que le mode `observation` : l'agent dit ce qu'il
-aurait fait, à Ripost (événement REFLEX_OBSERVED), et n'agit pas. Il n'a
-d'ailleurs aucun droit pour agir. Une règle en `auto` ou `validation` est
-refusée au démarrage.
+Modes :
+- `observation` : l'agent dit à Ripost ce qu'il aurait fait (REFLEX_OBSERVED) ;
+- `validation` : il le propose (REFLEX_PROPOSED) ; Ripost ne peut qu'approuver
+  une proposition faite ici, l'agent l'exécute ensuite (actions.py) ;
+- `auto` : il l'exécute lui-même, dans les plafonds (REFLEX_EXECUTED ou
+  REFLEX_FAILED ; au-delà du plafond, REFLEX_CAPPED, rien n'est fait).
+Une règle `validation` ou `auto` dont l'action n'est pas activée dans le
+chart retombe en `observation` (avertissement dans le signal de vie).
 
 Règle (valeur `reflexes` du chart, JSON) :
     {"name": "bannir-leurre", "action": "ban_ip" | "app:<nom>", "mode": "observation",
@@ -45,7 +49,8 @@ log = logging.getLogger("ripost-agent")
 
 KEEP = timedelta(hours=24)
 MAX_EVENTS = 50000
-MODES = ("observation",)
+MODES = ("observation", "validation", "auto")
+EVENT_FOR_MODE = {"observation": "REFLEX_OBSERVED", "validation": "REFLEX_PROPOSED", "auto": "REFLEX_AUTO"}
 STATE_ACTIONS = ("raise_memory", "restart", "rerun_cronjob")
 MI = 1024 ** 2
 # Sorties partagées par beaucoup d'utilisateurs : les bannir bloquerait des
@@ -104,6 +109,15 @@ class RuleError(ValueError):
     pass
 
 
+def _with_modes(raw, enabled):
+    for r in raw:
+        if isinstance(r, dict) and (r.get("mode") or "observation") not in ("observation",) \
+                and (r.get("mode") in MODES) and not enabled(str(r.get("action"))):
+            r = {**r, "mode": "observation",
+                 "downgraded": f"mode {r['mode']} demandé, action {r.get('action')} non activée dans le chart"}
+        yield r
+
+
 def new_memory_limit(current: Optional[str], factor: float, ceiling: Optional[str]) -> Optional[str]:
     """×factor arrondi au multiple de 64 Mi supérieur, plafonné ; None si inconnue ou déjà au plafond"""
     from .state import parse_quantity
@@ -114,15 +128,16 @@ def new_memory_limit(current: Optional[str], factor: float, ceiling: Optional[st
     return f"{int(new_mi)}Mi"
 
 
-def compile_rules(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def compile_rules(raw: List[Dict[str, Any]], enabled=lambda action: False) -> List[Dict[str, Any]]:
+    """Règles compilées ; `enabled(action)` dit si le chart a activé l'action"""
     rules = []
-    for r in raw or []:
+    for r in _with_modes(raw or [], enabled):
         mode = (r.get("mode") if isinstance(r, dict) else None) or "observation"
         if isinstance(r, dict) and r.get("action") in STATE_ACTIONS:
             if not r.get("name") or not r.get("on"):
                 raise RuleError(f"réflexe d'état incomplet (name, on) : {r!r}")
             if mode not in MODES:
-                raise RuleError(f"réflexe {r['name']} : mode {mode!r} non disponible dans cette version (observation seulement)")
+                raise RuleError(f"réflexe {r['name']} : mode {mode!r} inconnu ({', '.join(MODES)})")
             rules.append({**r, "mode": mode, "state": True, "on": set(r["on"]), "triggers": [],
                           "duration": timedelta(hours=int(r.get("duration_hours") or 24)),
                           "max_per_hour": int(r.get("max_per_hour") or 0)})
@@ -130,7 +145,7 @@ def compile_rules(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if not isinstance(r, dict) or not r.get("name") or not r.get("action") or not r.get("triggers"):
             raise RuleError(f"réflexe incomplet (name, action, triggers) : {r!r}")
         if mode not in MODES:
-            raise RuleError(f"réflexe {r['name']} : mode {mode!r} non disponible dans cette version (observation seulement)")
+            raise RuleError(f"réflexe {r['name']} : mode {mode!r} inconnu ({', '.join(MODES)})")
         action = str(r["action"])
         if action != "ban_ip" and not action.startswith("app:"):
             raise RuleError(f"réflexe {r['name']} : action {action!r} inconnue "
@@ -164,6 +179,7 @@ class Reflexes:
     def summary(self) -> List[Dict[str, Any]]:
         return [{"name": r["name"], "action": r["action"], "mode": r["mode"],
                  **({"on": sorted(r["on"])} if r.get("state") else {}),
+                 **({"downgraded": r["downgraded"]} if r.get("downgraded") else {}),
                  "triggers": [{"event_types": sorted(t["event_types"]), "threshold": t["threshold"],
                                "window_minutes": int(t["window"].total_seconds() // 60)} for t in r["triggers"]]}
                 for r in self.rules]
@@ -280,8 +296,9 @@ class Reflexes:
     def _event(self, rule, target, reason, data, capped, now) -> Dict[str, Any]:
         day = now.strftime("%Y-%m-%d")
         event_id = "rfx-" + hashlib.sha256(f"{self.cluster}|{rule['name']}|{target}|{day}".encode()).hexdigest()[:32]
+        event_type = "REFLEX_CAPPED" if capped and rule["mode"] != "observation" else EVENT_FOR_MODE[rule["mode"]]
         event = {"type": "security", "event_id": event_id, "timestamp": now.isoformat(),
-                 "microservice": "ripost-agent", "event_type": "REFLEX_OBSERVED", "outcome": "success",
+                 "microservice": "ripost-agent", "event_type": event_type, "outcome": "success",
                  "details": {"réflexe": rule["name"], "action": rule["action"], "mode": rule["mode"],
                              "cible": target, "raison": reason, "plafonné": capped,
                              "durée (h)": int(rule["duration"].total_seconds() // 3600), **data,

@@ -37,9 +37,13 @@ class Client:
         self.last_error: Optional[str] = None
         os.makedirs(spool_dir, exist_ok=True)
 
-    def post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    def get(self, path: str) -> Dict[str, Any]:
+        return self.post(path, None)
+
+    def post(self, path: str, body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         request = urllib.request.Request(
-            f"{self.base}/{path}", data=json.dumps(body, default=str).encode(), method="POST",
+            f"{self.base}/{path}", data=None if body is None else json.dumps(body, default=str).encode(),
+            method="GET" if body is None else "POST",
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json",
                      "User-Agent": f"ripost-agent/{__version__}"})
         try:

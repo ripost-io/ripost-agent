@@ -1,0 +1,123 @@
+{{- /* Actions des réflexes : un rôle par action activée, et rien de plus. Tout est désactivé par défaut. */ -}}
+{{- $name := include "ripost-agent.name" . }}
+{{- $a := .Values.actions }}
+{{- if $a.ban_ip.enabled }}
+{{- $ns := required "actions.ban_ip.namespace est requis" $a.ban_ip.namespace }}
+---
+# Refus 403 : seule une adresse de documentation est autorisée par ce middleware
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {{ $a.ban_ip.ingressRoute }}-refus
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+spec:
+  ipAllowList:
+    sourceRange: ["192.0.2.255/32"]
+---
+# Adresses bannies par l'agent ; la règle est réécrite par l'agent (annotation ripost.io/bans)
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: {{ $a.ban_ip.ingressRoute }}
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  entryPoints: {{ toJson $a.ban_ip.entryPoints }}
+  routes:
+    - kind: Rule
+      match: ClientIP(`192.0.2.255/32`)
+      priority: {{ $a.ban_ip.priority }}
+      middlewares:
+        - name: {{ $a.ban_ip.ingressRoute }}-refus
+      services:
+        - kind: TraefikService
+          name: noop@internal
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-bannir
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [traefik.io]
+    resources: [ingressroutes]
+    resourceNames: [{{ $a.ban_ip.ingressRoute }}]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-bannir
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-bannir}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- if or $a.restart.enabled $a.raise_memory.enabled $a.rerun_cronjob.enabled }}
+{{- if not .Values.namespaces }}{{ fail "namespaces est requis pour les actions sur les déploiements et les tâches" }}{{ end }}
+{{- range .Values.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-agir
+  namespace: {{ . }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+rules:
+  {{- if or $a.restart.enabled $a.raise_memory.enabled }}
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch]
+  {{- end }}
+  {{- if $a.rerun_cronjob.enabled }}
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-agir
+  namespace: {{ . }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-agir}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- end }}
+{{- range $a.app }}
+{{- with .secret }}
+---
+# Clé d'une action de l'application : ce Secret seul, en lecture
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-cle-{{ .name }}
+  namespace: {{ .namespace }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ .name }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-cle-{{ .name }}
+  namespace: {{ .namespace }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-cle-{{ .name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- end }}

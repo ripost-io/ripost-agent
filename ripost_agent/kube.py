@@ -80,6 +80,14 @@ class Kube:
             log.info("rapports Trivy illisibles (%s) : Trivy Operator absent ?", type(e).__name__)
             return None
 
+    def secret_value(self, namespace: str, name: str, key: str) -> str:
+        """Une valeur d'un Secret désigné (droit get limité à ce nom par le chart)"""
+        import base64
+        data = self.core.read_namespaced_secret(name, namespace).data or {}
+        if key not in data:
+            raise KeyError(f"clé {key} absente du Secret {namespace}/{name}")
+        return base64.b64decode(data[key]).decode()
+
     # -- journaux (droit pods/log limité aux espaces de noms déclarés)
     def pods(self, namespace: str, selector: str) -> List[str]:
         items = self.core.list_namespaced_pod(namespace, label_selector=selector or None).items

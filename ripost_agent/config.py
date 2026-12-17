@@ -21,6 +21,15 @@ def _json_list(name: str) -> list:
     return value if isinstance(value, list) else []
 
 
+def _json_dict(name: str) -> dict:
+    try:
+        value = json.loads(os.getenv(name) or "{}")
+    except ValueError:
+        logging.getLogger("ripost-agent").warning("%s illisible (JSON attendu) : ignoré", name)
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def _int(name: str, default: int) -> int:
     try:
         return int(os.getenv(name, default))
@@ -61,6 +70,8 @@ class Config:
     fallback_after: int = 900
     # Réflexes (reflexes.py), observation seulement dans cette version
     reflexes: list = field(default_factory=list)
+    # Actions activées par le chart (actions.py) ; vide : aucune
+    actions: dict = field(default_factory=dict)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -86,6 +97,7 @@ class Config:
             fallback_webhooks=_list("RIPOST_FALLBACK_WEBHOOKS"),
             fallback_after=_int("RIPOST_FALLBACK_AFTER", 900),
             reflexes=_json_list("RIPOST_REFLEXES"),
+            actions=_json_dict("RIPOST_ACTIONS"),
         )
 
     def watched(self, namespace: str) -> bool:

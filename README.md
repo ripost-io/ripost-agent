@@ -14,7 +14,7 @@ Agent [Ripost](https://ripost.io) pour Kubernetes. Il lit l'état de votre clust
 
 - La liaison est **sortante uniquement** : l'agent appelle Ripost en HTTPS avec son jeton. Ripost ne se connecte jamais à votre cluster.
 - Son rôle Kubernetes est en **lecture seule**, limité aux objets qu'il lit (`chart/ripost-agent/templates/rbac.yaml`). Il ne lit jamais les Secrets. Il ne lit les journaux des pods que dans les espaces de noms que vous déclarez (`accessLogs`, `logPatterns`).
-- Rien n'est modifié dans votre cluster.
+- Par défaut, rien n'est modifié dans votre cluster. Une action n'est possible que si vous l'activez (`actions`), et Ripost ne peut qu'approuver une action que l'agent a lui-même proposée : il ne peut ni en inventer une, ni en changer la cible.
 - **Filtrage avant envoi** : pour une erreur, ne sortent ni le corps des requêtes, ni les valeurs saisies, ni les variables locales, ni les paramètres SQL, ni les arguments des tâches, ni la chaîne de requête des URL ; les secrets sont masqués et les chaînes entre guillemets des messages d'exception aussi. Pour une alerte Falco, seuls quelques champs sortent (espace de noms, pod, conteneur, image, processus, adresse et port distants). Ne sortent jamais la ligne de commande, les arguments, les chemins de fichiers ni le message complet de Falco. Pour une faille d'image, seule la règle détectée sort, jamais la valeur d'un secret. Des journaux de l'ingress ne sortent que des comptes par tranche de 10 minutes : adresse, agent utilisateur, nombre de requêtes et quelques chemins sans chaîne de requête. D'un événement Sentry ne sortent ni l'utilisateur (sauf son identifiant), ni les cookies, ni le corps, ni les variables locales, ni les fils d'Ariane.
 
 ## Installation
@@ -41,7 +41,8 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 | `accessLogs.sources` | Pods de l'ingress dont l'agent lit les journaux d'accès |
 | `logPatterns` | Motifs cherchés dans les journaux de vos applications |
 | `networkPolicy.extraEgressPorts` | Ports de sortie en plus de 443 et 6443 (agent dans le même cluster que Ripost, adresse interne) |
-| `reflexes` | Réflexes évalués dans le cluster, en observation : l'agent dit ce qu'il aurait fait (bannir une IP, appeler une action de l'application), sans agir |
+| `reflexes` | Réflexes évalués dans le cluster : bannir une IP, redémarrer, relever la mémoire, relancer une tâche, appeler une action de l'application ; en `observation` (l'agent dit ce qu'il aurait fait), `validation` (il propose, vous approuvez dans Ripost) ou `auto` |
+| `actions` | Actions que les réflexes peuvent exécuter, toutes désactivées par défaut ; chacune crée son propre rôle Kubernetes, et rien de plus |
 | `fallback.webhooks` | Webhooks Slack prévenus par l'agent lui-même si Ripost ne reçoit plus rien depuis 15 min |
 
 ### Lire les journaux de l'ingress

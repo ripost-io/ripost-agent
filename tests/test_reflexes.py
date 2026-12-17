@@ -76,9 +76,12 @@ def test_inscriptions_et_campagne():
     assert by_rule(r2.evaluate(NOW)) == {"fermer-inscriptions": ["-"]}
 
 
-def test_modes_autres_qu_observation_refuses():
+def test_mode_sans_action_activee_retombe_en_observation():
+    rules = reflexes.compile_rules([{**LEGAL[0], "mode": "auto"}])
+    assert rules[0]["mode"] == "observation" and "non activée" in rules[0]["downgraded"]
+    assert reflexes.compile_rules([{**LEGAL[0], "mode": "auto"}], lambda a: a == "ban_ip")[0]["mode"] == "auto"
     with pytest.raises(reflexes.RuleError):
-        reflexes.compile_rules([{**LEGAL[0], "mode": "auto"}])
+        reflexes.compile_rules([{**LEGAL[0], "mode": "tout-de-suite"}])
     with pytest.raises(reflexes.RuleError):
         reflexes.compile_rules([{**LEGAL[0], "action": "delete_namespace"}])
 

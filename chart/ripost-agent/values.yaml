@@ -55,6 +55,22 @@ fallback:
 # ripost_agent/reflexes.py.
 reflexes: []
 
+# Actions que les réflexes en `auto` ou `validation` peuvent exécuter. Chacune
+# crée son propre rôle (templates/actions.yaml) ; tout est désactivé par défaut.
+actions:
+  ban_ip:
+    enabled: false
+    # Espace de noms de l'IngressRoute de blocage (celui des routes à protéger)
+    namespace: ""
+    ingressRoute: ripost-ip-bans
+    entryPoints: [websecure]
+    priority: 100000
+  restart: {enabled: false}
+  raise_memory: {enabled: false}
+  rerun_cronjob: {enabled: false}
+  # Actions de l'application : [{name, url, method, secret: {namespace, name, key, header}, params, body}]
+  app: []
+
 falco:
   # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
   namespaces: [falco]
