@@ -23,4 +23,7 @@ spec:
     - ports:
         - {port: 443, protocol: TCP}
         - {port: 6443, protocol: TCP}
+        {{- range .Values.networkPolicy.extraEgressPorts }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
 {{- end }}

@@ -79,6 +79,10 @@ persistence:
 
 networkPolicy:
   enabled: true
+  # Ports de sortie en plus de 443 (Ripost) et 6443 (API Kubernetes) : par
+  # exemple celui du service de Ripost quand l'agent tourne dans le même
+  # cluster que Ripost (ripost.url interne)
+  extraEgressPorts: []
 
 nodeSelector: {}
 tolerations: []
