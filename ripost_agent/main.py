@@ -3,8 +3,12 @@ Boucle de l'agent : signal de vie (1 min), état du cluster (5 min), failles
 des images (1 h), événements reçus (Falco) envoyés dès que possible.
 
 Point d'entrée HTTP local (port 8080, jamais exposé hors du cluster) :
-- GET  /healthz : sonde de vie ;
-- POST /falco   : alertes de falcosidekick (jeton X-Ripost-Token si réglé).
+- GET  /healthz          : sonde de vie ;
+- POST /falco            : alertes de falcosidekick ;
+- POST /logs             : erreurs des applications ;
+- POST /security-events  : événements de sécurité des applications.
+Jeton X-Ripost-Token exigé s'il est réglé (RIPOST_FALCO_TOKEN pour Falco,
+RIPOST_INGEST_TOKEN pour les applications).
 """
 from __future__ import annotations
 
@@ -20,12 +24,13 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
 
-from . import __version__, falco, state
+from . import __version__, events, falco, state
 from .client import Client, RipostError
 from .config import Config
 
 log = logging.getLogger("ripost-agent")
 MAX_BODY = 1024 * 1024
+ROUTES = {"/falco": "falco", "/logs": "logs", "/security-events": "security"}
 
 
 class Agent:
@@ -37,7 +42,9 @@ class Agent:
             kube = Kube(config.watched)
         self.kube = kube
         self.stop = threading.Event()
-        self.health: Dict[str, Any] = {"state": {}, "images": {}, "falco": {"received": 0, "last_at": None}}
+        self.health: Dict[str, Any] = {"state": {}, "images": {}, "falco": {"received": 0, "last_at": None},
+                                       "logs": {"received": 0, "last_at": None},
+                                       "security": {"received": 0, "last_at": None}}
 
     # -- passages
     def heartbeat(self) -> None:
@@ -46,7 +53,8 @@ class Agent:
             "kubernetes_version": self.kube.version(), "namespaces": self.kube.namespaces(),
             "settings": {"registries": self.config.registries, "state_every": self.config.state_every,
                          "images_every": self.config.images_every,
-                         "falco_token": bool(self.config.falco_token)},
+                         "falco_token": bool(self.config.falco_token),
+                         "ingest_token": bool(self.config.ingest_token)},
             "collectors": self.health, "pending_events": self.client.pending()})
 
     def run_state(self) -> None:
@@ -67,13 +75,18 @@ class Agent:
                                  "vulnerabilities": len(found["vulnerabilities"]),
                                  "secrets": len(found["secrets"]), "result": result}
 
-    def receive_falco(self, payload: Any) -> bool:
-        # Le nom d'hôte d'un pod est son nom
-        event = falco.normalize(payload, own_pod=os.getenv("HOSTNAME", ""))
+    def receive(self, source: str, payload: Any) -> bool:
+        if source == "falco":
+            # Le nom d'hôte d'un pod est son nom
+            event = falco.normalize(payload, own_pod=os.getenv("HOSTNAME", ""))
+        elif source == "logs":
+            event = events.error(payload)
+        else:
+            event = events.security(payload)
         if event is None:
             return False
         self.client.queue([event])
-        self.health["falco"] = {"received": self.health["falco"]["received"] + 1, "last_at": _now()}
+        self.health[source] = {"received": self.health[source]["received"] + 1, "last_at": _now()}
         return True
 
     # -- ordonnancement
@@ -119,9 +132,10 @@ def make_handler(agent: Agent):
             self._reply(404, {"error": "not_found"})
 
         def do_POST(self):
-            if self.path != "/falco":
+            source = ROUTES.get(self.path)
+            if source is None:
                 return self._reply(404, {"error": "not_found"})
-            expected = agent.config.falco_token
+            expected = agent.config.falco_token if source == "falco" else agent.config.ingest_token
             if expected and not hmac.compare_digest(self.headers.get("X-Ripost-Token", ""), expected):
                 return self._reply(401, {"error": "token"})
             length = int(self.headers.get("Content-Length") or 0)
@@ -131,7 +145,7 @@ def make_handler(agent: Agent):
                 payload = json.loads(self.rfile.read(length))
             except ValueError:
                 return self._reply(400, {"error": "json"})
-            accepted = agent.receive_falco(payload)
+            accepted = agent.receive(source, payload)
             self._reply(202 if accepted else 400, {"accepted": accepted})
     return Handler
 

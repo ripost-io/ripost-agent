@@ -29,6 +29,8 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: token}}
             - name: RIPOST_FALCO_TOKEN
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: falco-token, optional: true}}
+            - name: RIPOST_INGEST_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: ingest-token, optional: true}}
             - {name: RIPOST_CLUSTER, value: {{ .Values.cluster | quote }}}
             - {name: RIPOST_NAMESPACES, value: {{ join "," .Values.namespaces | quote }}}
             - {name: RIPOST_EXCLUDE_NAMESPACES, value: {{ join "," .Values.excludeNamespaces | quote }}}

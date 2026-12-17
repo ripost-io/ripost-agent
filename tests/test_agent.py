@@ -76,4 +76,10 @@ def test_point_d_entree_falco(tmp_path):
     assert post("mauvais") == 401
     assert post("f") == 202
     assert agent.client.pending() == 1
+    # Erreurs des applications : leur propre jeton, absent ici
+    req = urllib.request.Request(url.replace("/falco", "/logs"),
+                                 data=json.dumps({"error_id": "e", "exception": {"type": "X"}}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    assert urllib.request.urlopen(req).status == 202
+    assert agent.client.pending() == 2 and agent.health["logs"]["received"] == 1
     server.shutdown()

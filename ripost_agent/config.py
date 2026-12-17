@@ -35,6 +35,8 @@ class Config:
     listen_port: int = 8080
     # Jeton que Falco (falcosidekick) doit présenter ; vide : pas de contrôle
     falco_token: str = ""
+    # Jeton que les applications présentent (erreurs, événements) ; vide : pas de contrôle
+    ingest_token: str = ""
     spool_dir: str = "/var/lib/ripost-agent"
 
     @classmethod
@@ -52,6 +54,7 @@ class Config:
             heartbeat_every=_int("RIPOST_HEARTBEAT_EVERY", 60),
             listen_port=_int("RIPOST_LISTEN_PORT", 8080),
             falco_token=os.getenv("RIPOST_FALCO_TOKEN", ""),
+            ingest_token=os.getenv("RIPOST_INGEST_TOKEN", ""),
             spool_dir=os.getenv("RIPOST_SPOOL_DIR", "/var/lib/ripost-agent"),
         )
 

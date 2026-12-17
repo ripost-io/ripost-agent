@@ -17,6 +17,12 @@ intervals:
   state: 300
   images: 3600
 
+# Espaces de noms des applications qui envoient erreurs et événements à l'agent
+apps:
+  namespaces: []
+  # Jeton qu'elles présentent (en-tête X-Ripost-Token) ; vide : pas de contrôle
+  token: ""
+
 falco:
   # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
   namespaces: [falco]
