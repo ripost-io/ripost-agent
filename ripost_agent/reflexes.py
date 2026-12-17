@@ -295,7 +295,10 @@ class Reflexes:
 
     def _event(self, rule, target, reason, data, capped, now) -> Dict[str, Any]:
         day = now.strftime("%Y-%m-%d")
-        event_id = "rfx-" + hashlib.sha256(f"{self.cluster}|{rule['name']}|{target}|{day}".encode()).hexdigest()[:32]
+        # Le mode compte : passer une règle d'observation à validation ne doit pas
+        # reprendre l'identifiant d'une décision observée (Ripost la croirait déjà reçue)
+        event_id = "rfx-" + hashlib.sha256(
+            f"{self.cluster}|{rule['name']}|{rule['mode']}|{target}|{day}".encode()).hexdigest()[:32]
         event_type = "REFLEX_CAPPED" if capped and rule["mode"] != "observation" else EVENT_FOR_MODE[rule["mode"]]
         event = {"type": "security", "event_id": event_id, "timestamp": now.isoformat(),
                  "microservice": "ripost-agent", "event_type": event_type, "outcome": "success",

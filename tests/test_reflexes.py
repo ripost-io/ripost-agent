@@ -149,3 +149,12 @@ def test_reflexes_d_etat():
     assert r.observe_state(observations, NOW + timedelta(minutes=5)) == []
     # Les réflexes d'état ne sont pas évalués sur les événements
     assert r.evaluate(NOW) == []
+
+
+def test_identifiant_different_selon_le_mode():
+    observed = reflexes.Reflexes(reflexes.compile_rules([STATE[2]]), "c")
+    proposed = reflexes.Reflexes(reflexes.compile_rules([{**STATE[2], "mode": "validation"}], lambda a: True), "c")
+    o = obs("CronJobFailed", kind="CronJob", workload="sync", container=None, job="sync-1")
+    a, b = observed.observe_state([o], NOW), proposed.observe_state([o], NOW)
+    assert a[0]["event_type"] == "REFLEX_OBSERVED" and b[0]["event_type"] == "REFLEX_PROPOSED"
+    assert a[0]["event_id"] != b[0]["event_id"]
