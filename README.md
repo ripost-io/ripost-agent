@@ -6,14 +6,16 @@ Agent [Ripost](https://ripost.io) pour Kubernetes. Il lit l'état de votre clust
 - **Posture** : conteneurs sans limites ou sans sonde de vie, images hors de vos registres, certificats TLS non renouvelés.
 - **Failles des images en service**, lues dans les rapports de [Trivy Operator](https://github.com/aquasecurity/trivy-operator) s'il est installé.
 - **Alertes [Falco](https://falco.org)**, reçues de falcosidekick.
-- **Erreurs et événements de sécurité de vos applications** (`POST /logs`, `POST /security-events` sur le service de l'agent), nettoyés avant envoi.
+- **Erreurs de vos applications**, par leur SDK Sentry (il suffit de changer de DSN) ou par `POST /logs`, nettoyées avant envoi.
+- **Événements de sécurité de vos applications** (`POST /security-events`) : connexions, refus d'accès, leurres touchés…
+- **Attaques web**, lues dans les journaux d'accès de votre ingress (traefik, ingress-nginx) : sondes de scanners (`.env`, `.git`, `wp-admin`, `phpunit`…), rafales de 404, et motifs que vous déclarez dans les journaux de vos applications.
 
 ## Ce que l'agent peut faire, et ne peut pas faire
 
 - La liaison est **sortante uniquement** : l'agent appelle Ripost en HTTPS avec son jeton. Ripost ne se connecte jamais à votre cluster.
-- Son rôle Kubernetes est en **lecture seule**, limité aux objets qu'il lit (`chart/ripost-agent/templates/rbac.yaml`). Il ne lit jamais les Secrets.
+- Son rôle Kubernetes est en **lecture seule**, limité aux objets qu'il lit (`chart/ripost-agent/templates/rbac.yaml`). Il ne lit jamais les Secrets. Il ne lit les journaux des pods que dans les espaces de noms que vous déclarez (`accessLogs`, `logPatterns`).
 - Rien n'est modifié dans votre cluster.
-- **Filtrage avant envoi** : pour une erreur, ne sortent ni le corps des requêtes, ni les valeurs saisies, ni les variables locales, ni les paramètres SQL, ni les arguments des tâches, ni la chaîne de requête des URL ; les secrets sont masqués et les chaînes entre guillemets des messages d'exception aussi. Pour une alerte Falco, seuls quelques champs sortent (espace de noms, pod, conteneur, image, processus, adresse et port distants). Ne sortent jamais la ligne de commande, les arguments, les chemins de fichiers ni le message complet de Falco. Pour une faille d'image, seule la règle détectée sort, jamais la valeur d'un secret.
+- **Filtrage avant envoi** : pour une erreur, ne sortent ni le corps des requêtes, ni les valeurs saisies, ni les variables locales, ni les paramètres SQL, ni les arguments des tâches, ni la chaîne de requête des URL ; les secrets sont masqués et les chaînes entre guillemets des messages d'exception aussi. Pour une alerte Falco, seuls quelques champs sortent (espace de noms, pod, conteneur, image, processus, adresse et port distants). Ne sortent jamais la ligne de commande, les arguments, les chemins de fichiers ni le message complet de Falco. Pour une faille d'image, seule la règle détectée sort, jamais la valeur d'un secret. Des journaux de l'ingress ne sortent que des comptes par tranche de 10 minutes : adresse, agent utilisateur, nombre de requêtes et quelques chemins sans chaîne de requête. D'un événement Sentry ne sortent ni l'utilisateur (sauf son identifiant), ni les cookies, ni le corps, ni les variables locales, ni les fils d'Ariane.
 
 ## Installation
 
@@ -36,6 +38,37 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 | `ripost.existingSecret` | Secret contenant le jeton (clé `token`) plutôt que de le passer à Helm |
 | `falco.namespaces`, `falco.token` | Qui peut envoyer des alertes Falco à l'agent |
 | `apps.namespaces`, `apps.token` | Qui peut envoyer erreurs et événements de sécurité à l'agent |
+| `accessLogs.sources` | Pods de l'ingress dont l'agent lit les journaux d'accès |
+| `logPatterns` | Motifs cherchés dans les journaux de vos applications |
+
+### Lire les journaux de l'ingress
+
+```yaml
+accessLogs:
+  sources:
+    # k3s (traefik, journal d'accès activé par --accesslog=true)
+    - {namespace: kube-system, selector: app.kubernetes.io/name=traefik}
+    # ingress-nginx
+    # - {namespace: ingress-nginx, selector: app.kubernetes.io/component=controller}
+logPatterns:
+  - name: nextjs-server-action
+    namespace: web
+    selector: app=site
+    match: "Server Reference ID did not match"
+    event_type: SERVER_ACTION_PROBE
+```
+
+Format attendu : Common ou Combined Log Format (celui de traefik par défaut et d'ingress-nginx).
+
+### Envoyer les erreurs avec un SDK Sentry
+
+Gardez votre SDK Sentry et changez seulement de DSN. La clé du DSN est `apps.token` :
+
+```
+SENTRY_DSN=http://<apps.token>@ripost-agent.ripost-agent.svc:8080/1
+```
+
+Seuls les événements d'erreur sont lus (pas les transactions, sessions ni replays). L'espace de noms de l'application doit figurer dans `apps.namespaces`.
 
 ### Brancher Falco
 

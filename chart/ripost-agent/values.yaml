@@ -23,6 +23,26 @@ apps:
   # Jeton qu'elles présentent (en-tête X-Ripost-Token) ; vide : pas de contrôle
   token: ""
 
+# Journaux d'accès de l'ingress lus par l'agent : sondes de scanners, rafales
+# de 404. L'agent reçoit le droit pods/log dans ces espaces de noms seulement.
+# Dès qu'une source est déclarée, les événements « ingress » que des
+# applications enverraient à l'agent sont ignorés (pas de double compte).
+# k3s : {namespace: kube-system, selector: app.kubernetes.io/name=traefik}
+# ingress-nginx : {namespace: ingress-nginx, selector: app.kubernetes.io/component=controller}
+accessLogs:
+  sources: []
+  every: 60
+
+# Motifs cherchés dans les journaux d'applications, un événement par pod et
+# tranche de 10 min. Exemple :
+# - name: nextjs-server-action
+#   namespace: web
+#   selector: app=site
+#   match: "Server Reference ID did not match"
+#   event_type: SERVER_ACTION_PROBE
+#   hint: "En-tête Next-Action forgé ; vérifier la version de Next.js"
+logPatterns: []
+
 falco:
   # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
   namespaces: [falco]

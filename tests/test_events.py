@@ -37,3 +37,12 @@ def test_evenement_de_securite():
     assert e == {"type": "security", "event_id": "s1", "event_type": "LOGIN_FAILED", "outcome": "failure",
                  "ip": "203.0.113.4", "account_key": "ab12", "details": {"token": scrub.MASK, "reason": "mdp"}}
     assert events.security({"event_type": "X"}) is None          # sans identifiant : refusé
+
+
+def test_signature_de_scanner_gardee_mais_pas_un_secret():
+    out = events.security({"event_id": "s1", "event_type": "SCANNER_PROBE",
+                           "details": {"signature": "dotenv", "paths": ["/.env"]}})
+    assert out["details"]["signature"] == "dotenv"
+    out = events.security({"event_id": "s2", "event_type": "WEBHOOK",
+                           "details": {"signature": "sha256=9f86d081884c7d659a2feaa0c55ad015"}})
+    assert out["details"]["signature"] == scrub.MASK

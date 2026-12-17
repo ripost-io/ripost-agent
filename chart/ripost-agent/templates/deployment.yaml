@@ -40,6 +40,9 @@ spec:
             - {name: RIPOST_STATE_EVERY, value: {{ .Values.intervals.state | quote }}}
             - {name: RIPOST_IMAGES_EVERY, value: {{ .Values.intervals.images | quote }}}
             - {name: RIPOST_SPOOL_DIR, value: /var/lib/ripost-agent}
+            - {name: RIPOST_INGRESS_SOURCES, value: {{ .Values.accessLogs.sources | toJson | quote }}}
+            - {name: RIPOST_INGRESS_EVERY, value: {{ .Values.accessLogs.every | quote }}}
+            - {name: RIPOST_LOG_PATTERNS, value: {{ .Values.logPatterns | toJson | quote }}}
           ports:
             - {name: http, containerPort: 8080}
           # Sonde par commande : indépendante des NetworkPolicy du cluster

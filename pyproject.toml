@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ripost-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "Agent Ripost pour Kubernetes"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.11"
-dependencies = ["kubernetes>=29"]
+dependencies = ["kubernetes>=29", "Brotli>=1.2.1"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

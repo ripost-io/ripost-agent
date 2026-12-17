@@ -1,4 +1,6 @@
 """Réglages de l'agent, lus dans l'environnement (posés par le chart Helm)."""
+import json
+import logging
 import os
 from dataclasses import dataclass, field
 
@@ -8,6 +10,15 @@ SYSTEM_NAMESPACES = ("kube-system", "kube-public", "kube-node-lease")
 
 def _list(name: str) -> list:
     return [v.strip() for v in os.getenv(name, "").split(",") if v.strip()]
+
+
+def _json_list(name: str) -> list:
+    try:
+        value = json.loads(os.getenv(name) or "[]")
+    except ValueError:
+        logging.getLogger("ripost-agent").warning("%s illisible (JSON attendu) : ignoré", name)
+        return []
+    return value if isinstance(value, list) else []
 
 
 def _int(name: str, default: int) -> int:
@@ -38,6 +49,12 @@ class Config:
     # Jeton que les applications présentent (erreurs, événements) ; vide : pas de contrôle
     ingest_token: str = ""
     spool_dir: str = "/var/lib/ripost-agent"
+    # Pods de l'ingress lus chaque minute : [{namespace, selector, container?}]
+    ingress_sources: list = field(default_factory=list)
+    # Motifs cherchés dans les journaux d'applications :
+    # [{name, namespace, selector, match, event_type, hint?, container?}]
+    log_patterns: list = field(default_factory=list)
+    ingress_every: int = 60
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -56,6 +73,10 @@ class Config:
             falco_token=os.getenv("RIPOST_FALCO_TOKEN", ""),
             ingest_token=os.getenv("RIPOST_INGEST_TOKEN", ""),
             spool_dir=os.getenv("RIPOST_SPOOL_DIR", "/var/lib/ripost-agent"),
+            ingress_sources=[s for s in _json_list("RIPOST_INGRESS_SOURCES") if isinstance(s, dict)
+                             and s.get("namespace")],
+            log_patterns=_json_list("RIPOST_LOG_PATTERNS"),
+            ingress_every=_int("RIPOST_INGRESS_EVERY", 60),
         )
 
     def watched(self, namespace: str) -> bool:

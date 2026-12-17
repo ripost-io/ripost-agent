@@ -1,14 +1,16 @@
 """
 Boucle de l'agent : signal de vie (1 min), état du cluster (5 min), failles
-des images (1 h), événements reçus (Falco) envoyés dès que possible.
+des images (1 h), journaux de l'ingress (1 min), événements reçus (Falco,
+applications) envoyés dès que possible.
 
 Point d'entrée HTTP local (port 8080, jamais exposé hors du cluster) :
 - GET  /healthz          : sonde de vie ;
 - POST /falco            : alertes de falcosidekick ;
 - POST /logs             : erreurs des applications ;
-- POST /security-events  : événements de sécurité des applications.
+- POST /security-events  : événements de sécurité des applications ;
+- POST /api/<projet>/envelope/ et /api/<projet>/store/ : SDK Sentry.
 Jeton X-Ripost-Token exigé s'il est réglé (RIPOST_FALCO_TOKEN pour Falco,
-RIPOST_INGEST_TOKEN pour les applications).
+RIPOST_INGEST_TOKEN pour les applications ; pour Sentry, c'est la clé du DSN).
 """
 from __future__ import annotations
 
@@ -16,21 +18,24 @@ import hmac
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, events, falco, state
+from . import __version__, events, falco, ingress, sentry, state
 from .client import Client, RipostError
 from .config import Config
 
 log = logging.getLogger("ripost-agent")
 MAX_BODY = 1024 * 1024
 ROUTES = {"/falco": "falco", "/logs": "logs", "/security-events": "security"}
+SENTRY_ROUTE = re.compile(r"^/api/\d+/(envelope|store)/?$")
 
 
 class Agent:
@@ -44,7 +49,11 @@ class Agent:
         self.stop = threading.Event()
         self.health: Dict[str, Any] = {"state": {}, "images": {}, "falco": {"received": 0, "last_at": None},
                                        "logs": {"received": 0, "last_at": None},
-                                       "security": {"received": 0, "last_at": None}}
+                                       "security": {"received": 0, "last_at": None},
+                                       "sentry": {"received": 0, "last_at": None}, "ingress": {}}
+        self.window = ingress.Window(config.cluster or "cluster")
+        self.reader = ingress.LogReader(kube, config.ingress_every)
+        self.patterns = ingress.compile_patterns(config.log_patterns)
 
     # -- passages
     def heartbeat(self) -> None:
@@ -54,7 +63,10 @@ class Agent:
             "settings": {"registries": self.config.registries, "state_every": self.config.state_every,
                          "images_every": self.config.images_every,
                          "falco_token": bool(self.config.falco_token),
-                         "ingest_token": bool(self.config.ingest_token)},
+                         "ingest_token": bool(self.config.ingest_token),
+                         "ingress_sources": [f"{s['namespace']}/{s.get('selector') or '*'}"
+                                             for s in self.config.ingress_sources],
+                         "log_patterns": [p["name"] for p in self.patterns]},
             "collectors": self.health, "pending_events": self.client.pending()})
 
     def run_state(self) -> None:
@@ -75,24 +87,86 @@ class Agent:
                                  "vulnerabilities": len(found["vulnerabilities"]),
                                  "secrets": len(found["secrets"]), "result": result}
 
+    def run_ingress(self) -> None:
+        if not self.config.ingress_sources and not self.patterns:
+            return
+        result = ingress.collect(self.reader, self.window, self.config.ingress_sources, self.patterns)
+        if result["events"]:
+            self.client.queue(result["events"])
+        self.health["ingress"] = {"at": _now(), "lines": result["lines"], "access": result["access"],
+                                  "matches": result["matches"], "events": len(result["events"])}
+
+    def receive_sentry(self, store: bool, body: bytes, encoding: Optional[str], auth: Optional[str],
+                       query_key: Optional[str]) -> Tuple[int, Dict[str, Any]]:
+        """Envoi d'un SDK Sentry → erreurs ; (code HTTP, réponse)"""
+        expected = self.config.ingest_token
+        key = sentry.sentry_key_from(auth, query_key)
+        # Corps compressé : clé vérifiée avant de décompresser (un inconnu
+        # n'atteint pas le décodeur)
+        checked = False
+        if expected and (key or sentry.is_compressed(encoding)):
+            if not key or not hmac.compare_digest(key, expected):
+                return 401, {"detail": "clé du DSN invalide"}
+            checked = True
+        try:
+            data = sentry.decode_body(body, encoding)
+        except sentry.BodyTooLarge as e:
+            return 413, {"detail": str(e)}
+        except sentry.EnvelopeError as e:
+            return 400, {"detail": str(e)}
+        if expected and not checked:
+            key = None if store else sentry.sentry_key_from(None, None, sentry.envelope_dsn(data))
+            if not key or not hmac.compare_digest(key, expected):
+                return 401, {"detail": "clé du DSN invalide"}
+        try:
+            if store:
+                found = [sentry.event_from_store(data)]
+                event_id = sentry.event_id_of(found[0])
+            else:
+                event_id, found, _ignored = sentry.events_from_envelope(data)
+        except sentry.EnvelopeError as e:
+            return 400, {"detail": str(e)}
+        queued = []
+        for item in found:
+            try:
+                event = events.error(sentry.event_to_ingest(item))
+            except Exception as e:  # noqa: BLE001 — événement inattendu : ignoré, pas de 500 côté SDK
+                log.info("événement Sentry non converti (%s)", type(e).__name__)
+                continue
+            if event:
+                queued.append(event)
+        if queued:
+            self.client.queue(queued)
+            self.health["sentry"] = {"received": self.health["sentry"]["received"] + len(queued), "last_at": _now()}
+        if event_id is None and queued:
+            event_id = queued[0]["payload"]["additional_context"]["event_id"]
+        return 200, {"id": event_id}
+
     def receive(self, source: str, payload: Any) -> bool:
         if source == "falco":
             # Le nom d'hôte d'un pod est son nom
             event = falco.normalize(payload, own_pod=os.getenv("HOSTNAME", ""))
         elif source == "logs":
             event = events.error(payload)
+        elif (self.config.ingress_sources and isinstance(payload, dict)
+              and payload.get("microservice") == "ingress"):
+            # L'agent lit l'ingress lui-même : un relevé fait ailleurs serait compté deux fois
+            self.health["security"]["ingress_ignored"] = self.health["security"].get("ingress_ignored", 0) + 1
+            return True
         else:
             event = events.security(payload)
         if event is None:
             return False
         self.client.queue([event])
-        self.health[source] = {"received": self.health[source]["received"] + 1, "last_at": _now()}
+        self.health[source] = {**self.health[source], "received": self.health[source]["received"] + 1,
+                               "last_at": _now()}
         return True
 
     # -- ordonnancement
     def loop(self) -> None:
         tasks = [(self.heartbeat, self.config.heartbeat_every), (self.run_state, self.config.state_every),
-                 (self.run_images, self.config.images_every), (self.client.flush, 10)]
+                 (self.run_images, self.config.images_every), (self.run_ingress, self.config.ingress_every),
+                 (self.client.flush, 10)]
         due = {fn: 0.0 for fn, _ in tasks}
         while not self.stop.is_set():
             for fn, every in tasks:
@@ -103,8 +177,10 @@ class Agent:
                         log.warning("%s : %s", fn.__name__, e)
                     except Exception:  # noqa: BLE001 — un collecteur en échec n'arrête pas les autres
                         log.exception("%s en échec", fn.__name__)
-                        if fn in (self.run_state, self.run_images):
-                            self.health["state" if fn == self.run_state else "images"]["error"] = _now()
+                        name = {self.run_state: "state", self.run_images: "images",
+                                self.run_ingress: "ingress"}.get(fn)
+                        if name:
+                            self.health[name]["error"] = _now()
                     due[fn] = time.monotonic() + every
             self.stop.wait(2)
 
@@ -131,7 +207,21 @@ def make_handler(agent: Agent):
                 return self._reply(200, {"ok": True, "version": __version__})
             self._reply(404, {"error": "not_found"})
 
+        def _sentry(self, store: bool, query: str):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > MAX_BODY:
+                return self._reply(413 if length > MAX_BODY else 400, {"detail": "corps"})
+            query_key = (parse_qs(query).get("sentry_key") or [None])[0]
+            code, body = agent.receive_sentry(
+                store, self.rfile.read(length), self.headers.get("Content-Encoding"),
+                self.headers.get("X-Sentry-Auth") or self.headers.get("Authentication"), query_key)
+            self._reply(code, body)
+
         def do_POST(self):
+            parts = urlsplit(self.path)
+            sentry_route = SENTRY_ROUTE.match(parts.path)
+            if sentry_route:
+                return self._sentry(sentry_route.group(1) == "store", parts.query)
             source = ROUTES.get(self.path)
             if source is None:
                 return self._reply(404, {"error": "not_found"})

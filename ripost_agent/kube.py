@@ -79,3 +79,13 @@ class Kube:
         except Exception as e:  # noqa: BLE001
             log.info("rapports Trivy illisibles (%s) : Trivy Operator absent ?", type(e).__name__)
             return None
+
+    # -- journaux (droit pods/log limité aux espaces de noms déclarés)
+    def pods(self, namespace: str, selector: str) -> List[str]:
+        items = self.core.list_namespaced_pod(namespace, label_selector=selector or None).items
+        return [p.metadata.name for p in items if (p.status.phase or "") == "Running"]
+
+    def log(self, namespace: str, pod: str, container: Optional[str], since_seconds: int, limit_bytes: int) -> str:
+        kwargs = {"container": container} if container else {}
+        return self.core.read_namespaced_pod_log(pod, namespace, since_seconds=since_seconds, timestamps=True,
+                                                 limit_bytes=limit_bytes, _preload_content=True, **kwargs)
