@@ -106,3 +106,26 @@ def test_ripost_muet_l_agent_previent_seul(tmp_path, monkeypatch):
     client.last_ok = clock[0]                 # Ripost répond de nouveau
     agent.watch_ripost()
     assert len(sent) == 2 and "de nouveau" in sent[1]
+
+
+def test_lecture_des_erreurs_relayee(tmp_path):
+    client = FakeClient(str(tmp_path))
+    asked = []
+    client.post = lambda path, body: asked.append(path) or {"errors": []}
+    agent = Agent(Config(token="ra_x", ingest_token="cle", spool_dir=str(tmp_path)), kube=FakeKube(), client=client)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(agent))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        req = urllib.request.Request(f"{base}/errors?user_id=7&limit=5", headers={"X-Ripost-Token": "cle"})
+        assert json.loads(urllib.request.urlopen(req).read()) == {"errors": []}
+        urllib.request.urlopen(urllib.request.Request(f"{base}/errors/e%2F1", headers={"X-Ripost-Token": "cle"}))
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"{base}/errors?user_id=7")
+        assert refused.value.code == 401
+        with pytest.raises(urllib.error.HTTPError) as bad:
+            urllib.request.urlopen(urllib.request.Request(f"{base}/errors?user_id=x", headers={"X-Ripost-Token": "cle"}))
+        assert bad.value.code == 400
+    finally:
+        server.shutdown()
+    assert asked == ["errors?user_id=7&minutes=240&limit=5", "errors/e%2F1"]

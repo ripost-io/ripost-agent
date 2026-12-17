@@ -8,7 +8,9 @@ Point d'entrée HTTP local (port 8080, jamais exposé hors du cluster) :
 - POST /falco            : alertes de falcosidekick ;
 - POST /logs             : erreurs des applications ;
 - POST /security-events  : événements de sécurité des applications ;
-- POST /api/<projet>/envelope/ et /api/<projet>/store/ : SDK Sentry.
+- POST /api/<projet>/envelope/ et /api/<projet>/store/ : SDK Sentry ;
+- GET  /errors/<error_id> et /errors?user_id= : erreurs du site lues dans
+  Ripost (assistant technique d'une application), au travers de l'agent.
 Jeton X-Ripost-Token exigé s'il est réglé (RIPOST_FALCO_TOKEN pour Falco,
 RIPOST_INGEST_TOKEN pour les applications ; pour Sentry, c'est la clé du DSN).
 """
@@ -26,8 +28,8 @@ import time
 import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from . import __version__, actions, events, falco, ingress, reflexes, sentry, state
 from .client import Client, RipostError
@@ -272,6 +274,23 @@ class Agent:
             event_id = queued[0]["payload"]["additional_context"]["event_id"]
         return 200, {"id": event_id}
 
+    def read_errors(self, path: str, query: Dict[str, List[str]]) -> Tuple[int, Dict[str, Any]]:
+        """Relais en lecture vers Ripost : erreurs du seul site de l'agent"""
+        try:
+            if path == "/errors":
+                user_id = int((query.get("user_id") or [""])[0])
+                minutes = int((query.get("minutes") or ["240"])[0])
+                limit = int((query.get("limit") or ["10"])[0])
+                return 200, self.client.get(f"errors?user_id={user_id}&minutes={minutes}&limit={limit}")
+            error_id = quote(unquote(path[len("/errors/"):])[:100], safe="")
+            if not error_id:
+                return 400, {"error": "error_id"}
+            return 200, self.client.get(f"errors/{error_id}")
+        except ValueError:
+            return 400, {"error": "user_id, minutes et limit sont des entiers"}
+        except RipostError as e:
+            return (404 if "HTTP 404" in str(e) else 502), {"error": str(e)[:200]}
+
     def receive(self, source: str, payload: Any) -> bool:
         if source == "falco":
             # Le nom d'hôte d'un pod est son nom
@@ -338,6 +357,13 @@ def make_handler(agent: Agent):
         def do_GET(self):
             if self.path == "/healthz":
                 return self._reply(200, {"ok": True, "version": __version__})
+            parts = urlsplit(self.path)
+            if parts.path == "/errors" or parts.path.startswith("/errors/"):
+                expected = agent.config.ingest_token
+                if expected and not hmac.compare_digest(self.headers.get("X-Ripost-Token", ""), expected):
+                    return self._reply(401, {"error": "token"})
+                code, body = agent.read_errors(parts.path, parse_qs(parts.query))
+                return self._reply(code, body)
             self._reply(404, {"error": "not_found"})
 
         def _sentry(self, store: bool, query: str):

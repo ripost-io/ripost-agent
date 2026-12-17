@@ -45,6 +45,10 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 | `actions` | Actions que les réflexes peuvent exécuter, toutes désactivées par défaut ; chacune crée son propre rôle Kubernetes, et rien de plus |
 | `fallback.webhooks` | Webhooks Slack prévenus par l'agent lui-même si Ripost ne reçoit plus rien depuis 15 min |
 
+### Lire les erreurs depuis vos applications
+
+L'agent relaie en lecture les erreurs de son site : `GET /errors/<error_id>` (une erreur, par l'identifiant envoyé par votre application) et `GET /errors?user_id=…&minutes=240&limit=10` (erreurs récentes d'un utilisateur). Même jeton que pour l'envoi (`apps.token`, en-tête `X-Ripost-Token`). Pratique pour un assistant de support qui doit savoir ce qui vient d'arriver à un utilisateur.
+
 ### Lire les journaux de l'ingress
 
 ```yaml

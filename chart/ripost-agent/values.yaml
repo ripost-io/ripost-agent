@@ -86,8 +86,9 @@ resources:
   requests: {cpu: 20m, memory: 128Mi}
   limits: {memory: 384Mi}
 
-# File d'attente des événements : emptyDir par défaut, volume persistant si
-# storageClass ou existingClaim est donné
+# File d'attente des événements et propositions en attente d'approbation :
+# emptyDir par défaut (perdus au remplacement du pod), volume persistant si
+# enabled (classe de stockage par défaut du cluster si storageClass est vide)
 persistence:
   enabled: false
   size: 256Mi
