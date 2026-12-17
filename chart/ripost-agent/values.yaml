@@ -10,6 +10,8 @@ namespaces: []
 excludeNamespaces: []
 # Préfixes des registres d'images attendus ; vide : pas de contrôle d'origine
 registries: []
+# Annotations qui assument l'absence de sonde de vie (en plus de ripost.io/no-probe)
+noProbeAnnotations: []
 intervals:
   heartbeat: 60
   state: 300

@@ -33,6 +33,7 @@ spec:
             - {name: RIPOST_NAMESPACES, value: {{ join "," .Values.namespaces | quote }}}
             - {name: RIPOST_EXCLUDE_NAMESPACES, value: {{ join "," .Values.excludeNamespaces | quote }}}
             - {name: RIPOST_REGISTRIES, value: {{ join "," .Values.registries | quote }}}
+            - {name: RIPOST_NO_PROBE_ANNOTATIONS, value: {{ join "," .Values.noProbeAnnotations | quote }}}
             - {name: RIPOST_HEARTBEAT_EVERY, value: {{ .Values.intervals.heartbeat | quote }}}
             - {name: RIPOST_STATE_EVERY, value: {{ .Values.intervals.state | quote }}}
             - {name: RIPOST_IMAGES_EVERY, value: {{ .Values.intervals.images | quote }}}

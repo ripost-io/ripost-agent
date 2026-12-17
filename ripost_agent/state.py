@@ -37,6 +37,7 @@ MEMORY_RATIO_WARNING = 0.85
 PENDING_AFTER_MINUTES = 5
 CERT_EXPIRY_WARNING_DAYS = 15
 # Annotation d'un déploiement dont l'absence de sonde de vie est assumée
+# (d'autres se règlent : RIPOST_NO_PROBE_ANNOTATIONS)
 NO_PROBE_ANNOTATION = "ripost.io/no-probe"
 
 Observation = Dict[str, Any]
@@ -219,9 +220,11 @@ def observe_cronjobs(cronjobs: Iterable[Dict[str, Any]], jobs: Iterable[Dict[str
 
 
 def observe_posture(deployments: Iterable[Dict[str, Any]], certificates: Iterable[Dict[str, Any]],
-                    now: datetime, registries: Iterable[str] = ()) -> List[Observation]:
+                    now: datetime, registries: Iterable[str] = (),
+                    no_probe_annotations: Iterable[str] = ()) -> List[Observation]:
     """Écarts durables : une observation par écart, fermée quand il disparaît."""
     registries = tuple(registries)
+    no_probe = {NO_PROBE_ANNOTATION, *no_probe_annotations}
     found = []
     for d in deployments:
         meta, spec = d.get("metadata", {}), d.get("spec", {})
@@ -235,7 +238,7 @@ def observe_posture(deployments: Iterable[Dict[str, Any]], certificates: Iterabl
                 found.append(_obs(ns, "Deployment", name, cname, "NoResourceLimits", "warning",
                                   "Conteneur sans limites de ressources : un emballement touche les voisins du nœud",
                                   {"image": image[:200]}))
-            if not c.get("livenessProbe") and NO_PROBE_ANNOTATION not in annotations:
+            if not c.get("livenessProbe") and not no_probe.intersection(annotations):
                 found.append(_obs(ns, "Deployment", name, cname, "NoLivenessProbe", "warning",
                                   "Pas de sonde de vie : un conteneur figé reste considéré comme prêt "
                                   f"(annotation {NO_PROBE_ANNOTATION}=<raison> si c'est voulu)",
@@ -281,10 +284,12 @@ def _dedupe(found: List[Observation]) -> List[Observation]:
     return list(out.values())
 
 
-def collect(data: Dict[str, Any], now: datetime, registries: Iterable[str] = ()) -> List[Observation]:
+def collect(data: Dict[str, Any], now: datetime, registries: Iterable[str] = (),
+            no_probe_annotations: Iterable[str] = ()) -> List[Observation]:
     pods = data.get("pods", [])
     return (observe_pods(pods, now)
             + observe_memory(pods, data.get("metrics", []))
             + observe_deployments(data.get("deployments", []))
             + observe_cronjobs(data.get("cronjobs", []), data.get("jobs", []))
-            + observe_posture(data.get("deployments", []), data.get("certificates", []), now, registries))
+            + observe_posture(data.get("deployments", []), data.get("certificates", []), now, registries,
+                              no_probe_annotations))

@@ -50,7 +50,8 @@ class Agent:
 
     def run_state(self) -> None:
         data = self.kube.state()
-        observations = state.collect(data, datetime.now(timezone.utc), self.config.registries)
+        observations = state.collect(data, datetime.now(timezone.utc), self.config.registries,
+                                     self.config.no_probe_annotations)
         result = self.client.post("findings", {"collector": "state", "observations": observations,
                                                "missing": data.get("missing", [])})
         self.health["state"] = {"at": _now(), "observations": len(observations), "result": result}

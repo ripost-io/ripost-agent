@@ -27,6 +27,8 @@ class Config:
     exclude_namespaces: list = field(default_factory=list)
     # Registres d'images attendus (préfixes) ; vide : contrôle désactivé
     registries: list = field(default_factory=list)
+    # Annotations qui assument l'absence de sonde de vie, en plus de ripost.io/no-probe
+    no_probe_annotations: list = field(default_factory=list)
     state_every: int = 300
     images_every: int = 3600
     heartbeat_every: int = 60
@@ -44,6 +46,7 @@ class Config:
             namespaces=_list("RIPOST_NAMESPACES"),
             exclude_namespaces=_list("RIPOST_EXCLUDE_NAMESPACES"),
             registries=_list("RIPOST_REGISTRIES"),
+            no_probe_annotations=_list("RIPOST_NO_PROBE_ANNOTATIONS"),
             state_every=_int("RIPOST_STATE_EVERY", 300),
             images_every=_int("RIPOST_IMAGES_EVERY", 3600),
             heartbeat_every=_int("RIPOST_HEARTBEAT_EVERY", 60),

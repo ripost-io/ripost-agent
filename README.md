@@ -31,6 +31,7 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 |---|---|
 | `namespaces` / `excludeNamespaces` | Espaces de noms suivis (par défaut : tous sauf ceux du système) |
 | `registries` | Préfixes de vos registres d'images ; une image venue d'ailleurs est signalée |
+| `noProbeAnnotations` | Annotations qui assument l'absence de sonde de vie (en plus de `ripost.io/no-probe`) |
 | `ripost.existingSecret` | Secret contenant le jeton (clé `token`) plutôt que de le passer à Helm |
 | `falco.namespaces`, `falco.token` | Qui peut envoyer des alertes Falco à l'agent |
 

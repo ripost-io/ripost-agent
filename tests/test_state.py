@@ -64,3 +64,11 @@ def test_memoire_proche_de_la_limite():
                 "containers": [{"name": "web", "usage": {"memory": "500Mi"}}]}]
     found = state.observe_memory([p], metrics)
     assert [(o["reason"], o["severity"], o["workload"]) for o in found] == [("HighMemory", "critical", "web")]
+
+
+def test_annotation_d_absence_de_sonde_reglable():
+    dep = {"metadata": {"name": "collecteur", "namespace": "app", "annotations": {"exemple.fr/no-probe": "en sommeil"}},
+           "spec": {"replicas": 1, "template": {"spec": {"containers": [
+               {"name": "c", "image": "i", "resources": {"limits": {"memory": "1Gi"}}}]}}}}
+    assert [o["reason"] for o in state.observe_posture([dep], [], NOW)] == ["NoLivenessProbe"]
+    assert state.observe_posture([dep], [], NOW, no_probe_annotations=["exemple.fr/no-probe"]) == []
