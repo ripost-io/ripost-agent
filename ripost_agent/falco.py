@@ -15,16 +15,21 @@ from typing import Any, Dict, Optional
 PRIORITIES = {"emergency": "critical", "alert": "critical", "critical": "critical",
               "error": "high", "warning": "warning", "notice": "info",
               "informational": "info", "debug": "info"}
+# L'agent lit l'API Kubernetes : c'est son travail, pas un comportement suspect
+OWN_RULES = ("Contact K8S API Server From Container",)
 FIELDS = ("k8s.ns.name", "k8s.pod.name", "container.name", "container.image.repository",
           "container.image.tag", "proc.name", "proc.pname", "proc.exepath", "user.name",
           "evt.type", "fd.sip", "fd.sport", "fd.rip", "fd.rport", "fd.l4proto")
 
 
-def normalize(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Alerte Falco → événement à envoyer (None si ce n'en est pas une)"""
+def normalize(payload: Dict[str, Any], own_pod: str = "") -> Optional[Dict[str, Any]]:
+    """Alerte Falco → événement à envoyer (None si ce n'en est pas une, ou si
+    c'est l'agent lui-même faisant son travail)"""
     if not isinstance(payload, dict) or not payload.get("rule"):
         return None
     fields = payload.get("output_fields") or {}
+    if own_pod and fields.get("k8s.pod.name") == own_pod and payload["rule"] in OWN_RULES:
+        return None
     kept = {k: fields[k] for k in FIELDS if fields.get(k) not in (None, "", "<NA>")}
     priority = str(payload.get("priority", "")).lower()
     return {"type": "falco", "time": payload.get("time"), "rule": str(payload["rule"])[:200],

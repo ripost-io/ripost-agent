@@ -40,3 +40,11 @@ def test_falco_ne_laisse_sortir_ni_commande_ni_fichier():
     assert event["fields"] == {"k8s.ns.name": "app", "k8s.pod.name": "web-1", "proc.exepath": "/tmp/x"}
     assert "secret" not in str(event) and "dossier-client" not in str(event)
     assert falco.normalize({"hello": 1}) is None
+
+
+def test_l_agent_qui_lit_l_api_n_est_pas_suspect():
+    alert = {"rule": "Contact K8S API Server From Container", "priority": "Notice",
+             "output_fields": {"k8s.ns.name": "ripost-agent", "k8s.pod.name": "ripost-agent-5d8f-abcde"}}
+    assert falco.normalize(alert, own_pod="ripost-agent-5d8f-abcde") is None
+    # Un autre pod qui contacte l'API reste signalé
+    assert falco.normalize(alert, own_pod="autre") is not None

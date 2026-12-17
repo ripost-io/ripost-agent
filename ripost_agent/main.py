@@ -11,6 +11,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import os
 import signal
 import sys
 import threading
@@ -67,7 +68,8 @@ class Agent:
                                  "secrets": len(found["secrets"]), "result": result}
 
     def receive_falco(self, payload: Any) -> bool:
-        event = falco.normalize(payload)
+        # Le nom d'hôte d'un pod est son nom
+        event = falco.normalize(payload, own_pod=os.getenv("HOSTNAME", ""))
         if event is None:
             return False
         self.client.queue([event])
