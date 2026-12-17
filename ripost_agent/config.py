@@ -59,6 +59,8 @@ class Config:
     # quand Ripost ne reçoit plus rien depuis `fallback_after` secondes
     fallback_webhooks: list = field(default_factory=list)
     fallback_after: int = 900
+    # Réflexes (reflexes.py), observation seulement dans cette version
+    reflexes: list = field(default_factory=list)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -83,6 +85,7 @@ class Config:
             ingress_every=_int("RIPOST_INGRESS_EVERY", 60),
             fallback_webhooks=_list("RIPOST_FALLBACK_WEBHOOKS"),
             fallback_after=_int("RIPOST_FALLBACK_AFTER", 900),
+            reflexes=_json_list("RIPOST_REFLEXES"),
         )
 
     def watched(self, namespace: str) -> bool:

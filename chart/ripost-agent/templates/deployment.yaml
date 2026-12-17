@@ -47,6 +47,7 @@ spec:
             - {name: RIPOST_INGRESS_SOURCES, value: {{ .Values.accessLogs.sources | toJson | quote }}}
             - {name: RIPOST_INGRESS_EVERY, value: {{ .Values.accessLogs.every | quote }}}
             - {name: RIPOST_LOG_PATTERNS, value: {{ .Values.logPatterns | toJson | quote }}}
+            - {name: RIPOST_REFLEXES, value: {{ .Values.reflexes | toJson | quote }}}
           ports:
             - {name: http, containerPort: 8080}
           # Sonde par commande : indépendante des NetworkPolicy du cluster

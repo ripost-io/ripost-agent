@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, events, falco, ingress, sentry, state
+from . import __version__, events, falco, ingress, reflexes, sentry, state
 from .client import Client, RipostError
 from .config import Config
 
@@ -57,6 +57,14 @@ class Agent:
         self.window = ingress.Window(config.cluster or "cluster")
         self.reader = ingress.LogReader(kube, config.ingress_every)
         self.patterns = ingress.compile_patterns(config.log_patterns)
+        # Configuration fautive : réflexes coupés et erreur signalée, l'agent continue
+        self.reflexes_error = None
+        try:
+            rules = reflexes.compile_rules(config.reflexes)
+        except (reflexes.RuleError, ValueError) as e:
+            log.error("réflexes désactivés : %s", e)
+            self.reflexes_error, rules = str(e)[:500], []
+        self.reflexes = reflexes.Reflexes(rules, config.cluster or "cluster")
 
     # -- passages
     def heartbeat(self) -> None:
@@ -70,7 +78,8 @@ class Agent:
                          "ingest_token": bool(self.config.ingest_token),
                          "ingress_sources": [f"{s['namespace']}/{s.get('selector') or '*'}"
                                              for s in self.config.ingress_sources],
-                         "log_patterns": [p["name"] for p in self.patterns]},
+                         "log_patterns": [p["name"] for p in self.patterns],
+                         "reflexes": self.reflexes.summary(), "reflexes_error": self.reflexes_error},
             "collectors": self.health, "pending_events": self.client.pending()})
 
     def run_state(self) -> None:
@@ -128,8 +137,16 @@ class Agent:
         result = ingress.collect(self.reader, self.window, self.config.ingress_sources, self.patterns)
         if result["events"]:
             self.client.queue(result["events"])
+            for event in result["events"]:
+                self.reflexes.add(event)
         self.health["ingress"] = {"at": _now(), "lines": result["lines"], "access": result["access"],
                                   "matches": result["matches"], "events": len(result["events"])}
+
+    def run_reflexes(self) -> None:
+        decisions = self.reflexes.evaluate()
+        if decisions:
+            self.client.queue(decisions)
+        self.health["reflexes"] = {"at": _now(), "rules": len(self.reflexes.rules), **self.reflexes.stats}
 
     def receive_sentry(self, store: bool, body: bytes, encoding: Optional[str], auth: Optional[str],
                        query_key: Optional[str]) -> Tuple[int, Dict[str, Any]]:
@@ -193,6 +210,8 @@ class Agent:
         if event is None:
             return False
         self.client.queue([event])
+        if source == "security":
+            self.reflexes.add(event)
         self.health[source] = {**self.health[source], "received": self.health[source]["received"] + 1,
                                "last_at": _now()}
         return True
@@ -201,7 +220,7 @@ class Agent:
     def loop(self) -> None:
         tasks = [(self.heartbeat, self.config.heartbeat_every), (self.run_state, self.config.state_every),
                  (self.run_images, self.config.images_every), (self.run_ingress, self.config.ingress_every),
-                 (self.client.flush, 10), (self.watch_ripost, 60)]
+                 (self.run_reflexes, 60), (self.client.flush, 10), (self.watch_ripost, 60)]
         due = {fn: 0.0 for fn, _ in tasks}
         while not self.stop.is_set():
             for fn, every in tasks:

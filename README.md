@@ -40,6 +40,7 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 | `apps.namespaces`, `apps.token` | Qui peut envoyer erreurs et événements de sécurité à l'agent |
 | `accessLogs.sources` | Pods de l'ingress dont l'agent lit les journaux d'accès |
 | `logPatterns` | Motifs cherchés dans les journaux de vos applications |
+| `reflexes` | Réflexes évalués dans le cluster, en observation : l'agent dit ce qu'il aurait fait (bannir une IP, appeler une action de l'application), sans agir |
 | `fallback.webhooks` | Webhooks Slack prévenus par l'agent lui-même si Ripost ne reçoit plus rien depuis 15 min |
 
 ### Lire les journaux de l'ingress
