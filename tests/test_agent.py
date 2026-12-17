@@ -83,3 +83,26 @@ def test_point_d_entree_falco(tmp_path):
     assert urllib.request.urlopen(req).status == 202
     assert agent.client.pending() == 2 and agent.health["logs"]["received"] == 1
     server.shutdown()
+
+
+def test_ripost_muet_l_agent_previent_seul(tmp_path, monkeypatch):
+    import ripost_agent.main as main
+    clock = [1000.0]
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+    client = FakeClient(str(tmp_path))
+    agent = Agent(Config(token="ra_x", spool_dir=str(tmp_path), cluster="prod", fallback_webhooks=["https://hook"],
+                         fallback_after=900), kube=FakeKube(), client=client)
+    sent = []
+    monkeypatch.setattr(agent, "_fallback", lambda text: sent.append(text) or True)
+    client.last_ok = 1000.0
+    clock[0] = 1000.0 + 899
+    agent.watch_ripost()
+    assert sent == []
+    clock[0] = 1000.0 + 960
+    client.last_error = "HTTP 502 sur events"
+    agent.watch_ripost()
+    agent.watch_ripost()                      # une seule fois
+    assert len(sent) == 1 and "depuis 16 min" in sent[0] and "HTTP 502" in sent[0]
+    client.last_ok = clock[0]                 # Ripost répond de nouveau
+    agent.watch_ripost()
+    assert len(sent) == 2 and "de nouveau" in sent[1]

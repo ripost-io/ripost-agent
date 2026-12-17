@@ -31,6 +31,10 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: falco-token, optional: true}}
             - name: RIPOST_INGEST_TOKEN
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: ingest-token, optional: true}}
+            # Webhooks de secours (Slack), séparés par des virgules : prévenus si Ripost se tait
+            - name: RIPOST_FALLBACK_WEBHOOKS
+              valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: fallback-webhooks, optional: true}}
+            - {name: RIPOST_FALLBACK_AFTER, value: {{ .Values.fallback.afterSeconds | quote }}}
             - {name: RIPOST_CLUSTER, value: {{ .Values.cluster | quote }}}
             - {name: RIPOST_NAMESPACES, value: {{ join "," .Values.namespaces | quote }}}
             - {name: RIPOST_EXCLUDE_NAMESPACES, value: {{ join "," .Values.excludeNamespaces | quote }}}

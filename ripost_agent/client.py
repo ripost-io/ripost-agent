@@ -11,9 +11,10 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from . import __version__
 
@@ -31,6 +32,9 @@ class Client:
         self.token = token
         self.spool = os.path.join(spool_dir, "events.jsonl")
         self.lock = threading.Lock()
+        # Dernier envoi réussi et dernière erreur : l'agent prévient seul si Ripost se tait
+        self.last_ok: Optional[float] = None
+        self.last_error: Optional[str] = None
         os.makedirs(spool_dir, exist_ok=True)
 
     def post(self, path: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -42,9 +46,12 @@ class Client:
             with urllib.request.urlopen(request, timeout=60) as response:
                 raw = response.read()
         except urllib.error.HTTPError as e:
+            self.last_error = f"HTTP {e.code} sur {path}"
             raise RipostError(f"HTTP {e.code} sur {path} : {e.read()[:300]!r}") from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
+            self.last_error = f"injoignable ({type(e).__name__})"
             raise RipostError(f"Ripost injoignable ({path}) : {e}") from e
+        self.last_ok = time.monotonic()
         return json.loads(raw or b"{}")
 
     # Événements : file sur disque, vidée par lots

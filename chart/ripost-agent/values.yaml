@@ -43,6 +43,13 @@ accessLogs:
 #   hint: "En-tête Next-Action forgé ; vérifier la version de Next.js"
 logPatterns: []
 
+# Si Ripost ne reçoit plus rien depuis ce délai, l'agent prévient lui-même
+# les webhooks (format Slack) de la clé « fallback-webhooks » de son Secret
+fallback:
+  afterSeconds: 900
+  # Ou clé « fallback-webhooks » d'un Secret existant
+  webhooks: []
+
 falco:
   # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
   namespaces: [falco]

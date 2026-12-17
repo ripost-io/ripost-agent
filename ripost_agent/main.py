@@ -23,6 +23,7 @@ import signal
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Optional, Tuple
@@ -51,6 +52,8 @@ class Agent:
                                        "logs": {"received": 0, "last_at": None},
                                        "security": {"received": 0, "last_at": None},
                                        "sentry": {"received": 0, "last_at": None}, "ingress": {}}
+        self.started = time.monotonic()
+        self.ripost_silent = False
         self.window = ingress.Window(config.cluster or "cluster")
         self.reader = ingress.LogReader(kube, config.ingress_every)
         self.patterns = ingress.compile_patterns(config.log_patterns)
@@ -63,6 +66,7 @@ class Agent:
             "settings": {"registries": self.config.registries, "state_every": self.config.state_every,
                          "images_every": self.config.images_every,
                          "falco_token": bool(self.config.falco_token),
+                         "fallback_webhooks": len(self.config.fallback_webhooks),
                          "ingest_token": bool(self.config.ingest_token),
                          "ingress_sources": [f"{s['namespace']}/{s.get('selector') or '*'}"
                                              for s in self.config.ingress_sources],
@@ -86,6 +90,37 @@ class Agent:
         self.health["images"] = {"at": _now(), "trivy_operator": True,
                                  "vulnerabilities": len(found["vulnerabilities"]),
                                  "secrets": len(found["secrets"]), "result": result}
+
+    def watch_ripost(self) -> None:
+        """Ripost muet depuis `fallback_after` : l'agent prévient lui-même, une
+        fois, puis au retour"""
+        if not self.config.fallback_webhooks:
+            return
+        last = self.client.last_ok or self.started
+        silent = time.monotonic() - last >= self.config.fallback_after
+        if silent == self.ripost_silent:
+            return
+        name = self.config.cluster or "cluster"
+        if silent:
+            minutes = int((time.monotonic() - last) // 60)
+            text = (f":rotating_light: ripost-agent ({name}) : Ripost ne reçoit plus rien depuis {minutes} min "
+                    f"({self.client.last_error or 'aucune réponse'}). Les événements attendent sur l'agent.")
+        else:
+            text = f":white_check_mark: ripost-agent ({name}) : Ripost reçoit de nouveau."
+        if self._fallback(text):
+            self.ripost_silent = silent
+
+    def _fallback(self, text: str) -> bool:
+        sent = False
+        for url in self.config.fallback_webhooks:
+            request = urllib.request.Request(url, data=json.dumps({"text": text}).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(request, timeout=10):
+                    sent = True
+            except Exception as e:  # noqa: BLE001
+                log.warning("webhook de secours injoignable (%s)", type(e).__name__)
+        return sent
 
     def run_ingress(self) -> None:
         if not self.config.ingress_sources and not self.patterns:
@@ -166,7 +201,7 @@ class Agent:
     def loop(self) -> None:
         tasks = [(self.heartbeat, self.config.heartbeat_every), (self.run_state, self.config.state_every),
                  (self.run_images, self.config.images_every), (self.run_ingress, self.config.ingress_every),
-                 (self.client.flush, 10)]
+                 (self.client.flush, 10), (self.watch_ripost, 60)]
         due = {fn: 0.0 for fn, _ in tasks}
         while not self.stop.is_set():
             for fn, every in tasks:

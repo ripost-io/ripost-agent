@@ -55,6 +55,10 @@ class Config:
     # [{name, namespace, selector, match, event_type, hint?, container?}]
     log_patterns: list = field(default_factory=list)
     ingress_every: int = 60
+    # Webhooks (format Slack : {"text": …}) prévenus par l'agent lui-même
+    # quand Ripost ne reçoit plus rien depuis `fallback_after` secondes
+    fallback_webhooks: list = field(default_factory=list)
+    fallback_after: int = 900
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -77,6 +81,8 @@ class Config:
                              and s.get("namespace")],
             log_patterns=_json_list("RIPOST_LOG_PATTERNS"),
             ingress_every=_int("RIPOST_INGRESS_EVERY", 60),
+            fallback_webhooks=_list("RIPOST_FALLBACK_WEBHOOKS"),
+            fallback_after=_int("RIPOST_FALLBACK_AFTER", 900),
         )
 
     def watched(self, namespace: str) -> bool:
