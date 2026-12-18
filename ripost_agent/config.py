@@ -72,6 +72,8 @@ class Config:
     reflexes: list = field(default_factory=list)
     # Actions activées par le chart (actions.py) ; vide : aucune
     actions: dict = field(default_factory=dict)
+    # Préprod des correctifs (previews.py) ; vide : aucune
+    previews: dict = field(default_factory=dict)
     # Jeton du piège de l'application (POST /honeypot) ; vide : entrée fermée
     honeypot_token: str = ""
     # Applications prévenues d'une erreur reçue : [{name, url, min_status, require_user}]
@@ -102,6 +104,7 @@ class Config:
             fallback_after=_int("RIPOST_FALLBACK_AFTER", 900),
             reflexes=_json_list("RIPOST_REFLEXES"),
             actions=_json_dict("RIPOST_ACTIONS"),
+            previews=_json_dict("RIPOST_PREVIEWS"),
             honeypot_token=os.getenv("RIPOST_HONEYPOT_TOKEN", ""),
             error_hooks=[h for h in _json_list("RIPOST_ERROR_HOOKS") if isinstance(h, dict) and h.get("url")],
         )

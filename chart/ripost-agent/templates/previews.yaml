@@ -1,0 +1,110 @@
+{{- /* Préprod des correctifs (previews.py) : désactivée par défaut. Dans l'espace de la
+     préprod, les seuls Deployments, Secrets et ConfigMaps nommés ; dans l'espace des
+     correctifs (propre à Ripost), de quoi créer et supprimer les copies. */ -}}
+{{- $name := include "ripost-agent.name" . }}
+{{- $p := .Values.previews }}
+{{- if $p.enabled }}
+{{- if not $p.targets }}{{ fail "previews.targets est requis" }}{{ end }}
+{{- $byNs := dict }}
+{{- $isolated := false }}
+{{- range $p.targets }}
+{{- $t := . }}
+{{- $modes := $t.modes | default $p.modes | default (list ($t.mode | default $p.mode | default "replace")) }}
+{{- $ns := required "previews.targets[].namespace est requis" $t.namespace }}
+{{- $entry := get $byNs $ns | default (dict "deployments" list "patch" false "secrets" list "configMaps" list) }}
+{{- $_ := set $entry "deployments" (append $entry.deployments (required "previews.targets[].deployment est requis" $t.deployment)) }}
+{{- if has "replace" $modes }}{{- $_ := set $entry "patch" true }}{{- end }}
+{{- if has "isolated" $modes }}
+{{- $isolated = true }}
+{{- $_ := set $entry "secrets" (concat $entry.secrets ($t.secrets | default list)) }}
+{{- $_ := set $entry "configMaps" (concat $entry.configMaps ($t.configMaps | default list)) }}
+{{- end }}
+{{- $_ := set $byNs $ns $entry }}
+{{- end }}
+{{- range $ns, $e := $byNs }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-preprod
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: {{ $e.deployments | uniq | toJson }}
+    verbs: {{ if $e.patch }}[get, patch]{{ else }}[get]{{ end }}
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  {{- with $e.secrets | uniq }}
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson . }}
+    verbs: [get]
+  {{- end }}
+  {{- with $e.configMaps | uniq }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: {{ toJson . }}
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-preprod
+  namespace: {{ $ns }}
+  labels: {{- include "ripost-agent.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-preprod}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- if $isolated }}
+{{- $iso := required "previews.namespace (espace des correctifs) est requis pour le mode isolated" $p.namespace }}
+{{- if $p.createNamespace }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $iso }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+{{- end }}
+{{- if not (hasKey $byNs $iso) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-correctifs
+  namespace: {{ $iso }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [create, delete]
+  - apiGroups: [""]
+    resources: [secrets, configmaps]
+    verbs: [get, list, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-correctifs
+  namespace: {{ $iso }}
+  labels: {{- include "ripost-agent.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-correctifs}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- else }}
+{{ fail "previews.namespace doit être un espace dédié aux correctifs, distinct de la préprod" }}
+{{- end }}
+{{- end }}
+{{- end }}

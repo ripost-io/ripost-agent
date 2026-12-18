@@ -79,6 +79,35 @@ actions:
   # Actions de l'application : [{name, url, method, secret: {namespace, name, key, header}, params, body}]
   app: []
 
+# Préprod des correctifs : l'image d'un correctif (branche ripost/hotfix-*,
+# construite par votre CI) essayée en préprod avant la production. Ripost
+# n'envoie qu'un service et un commit ; tout le reste se règle ici.
+previews:
+  enabled: false
+  # Mode par défaut : replace (remplacement temporaire de l'image du Deployment
+  # de préprod) ou isolated (copie d'un pod dans l'espace des correctifs)
+  mode: replace
+  # Modes que Ripost peut choisir, service par service (réglage du site)
+  modes: [replace]
+  # Espace des correctifs (mode isolated), distinct de la préprod
+  namespace: ""
+  createNamespace: false
+  ttlMinutes: 60        # durée maximale d'un essai
+  waitMinutes: 20       # attente de l'image (construction par la CI) et du démarrage
+  observeMinutes: 5     # sans redémarrage avant de déclarer l'essai réussi
+  # Services ouverts aux correctifs :
+  # - service: authentification          # nom de l'erreur (source) et du dépôt
+  #   namespace: preprod                 # espace de la préprod
+  #   deployment: auth
+  #   container: web                     # premier conteneur si absent
+  #   imageTag: "gha-{sha7}-dev"         # étiquette construite par la CI ({sha}, {sha7})
+  #   role: web                          # worker : jamais en mode isolated
+  #   mode: replace                      # et modes: […] pour ce service seul
+  #   http: {service: auth, port: 8000, checks: [/health]}   # contrôles GET
+  #   secrets: [auth-env]                # copiés en mode isolated (et eux seuls)
+  #   configMaps: [auth-conf]
+  targets: []
+
 falco:
   # Espaces de noms autorisés à envoyer des alertes à l'agent (falcosidekick)
   namespaces: [falco]

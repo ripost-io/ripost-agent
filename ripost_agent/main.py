@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__, actions, events, falco, honeypot, ingress, reflexes, sentry, state
+from . import __version__, actions, events, falco, honeypot, ingress, previews, reflexes, sentry, state
 from .client import Client, RipostError
 from .config import Config
 
@@ -66,6 +66,7 @@ class Agent:
         # Configuration fautive : réflexes coupés et erreur signalée, l'agent continue
         self.reflexes_error = None
         self.executor = actions.Executor(kube, config.actions)
+        self.previews = previews.Previews(kube, config.previews)
         self.pending_path = os.path.join(config.spool_dir, "proposals.json")
         self.tokens = honeypot.Tokens(os.path.join(config.spool_dir, "honeypot-tokens.json"))
         try:
@@ -88,7 +89,8 @@ class Agent:
                          "ingress_sources": [f"{s['namespace']}/{s.get('selector') or '*'}"
                                              for s in self.config.ingress_sources],
                          "log_patterns": [p["name"] for p in self.patterns],
-                         "reflexes": self.reflexes.summary(), "reflexes_error": self.reflexes_error},
+                         "reflexes": self.reflexes.summary(), "reflexes_error": self.reflexes_error,
+                         "previews": self.previews.describe() if self.previews.enabled else None},
             "collectors": self.health, "pending_events": self.client.pending()})
 
     def run_state(self) -> None:
@@ -196,6 +198,21 @@ class Agent:
         if approved_by:
             d["approuvé par"] = approved_by
         return decision
+
+    def run_previews(self) -> None:
+        """Préprod des correctifs : ordres de Ripost, puis suivi des essais en cours"""
+        if not self.previews.enabled:
+            return
+        now = datetime.now(timezone.utc)
+        events = []
+        for order in (self.client.get("previews").get("orders") or [])[:10]:
+            if isinstance(order, dict):
+                events += self.previews.order(order, now)
+        events += self.previews.tick(now)
+        for e in events:
+            log.info("préprod %s : %s %s", e["details"].get("preview"), e["event_type"], e["details"].get("résultat"))
+        if events:
+            self.client.queue(events)
 
     def run_approvals(self) -> None:
         """Propositions approuvées dans Ripost : exécutées si elles viennent bien d'ici"""
@@ -353,7 +370,7 @@ class Agent:
     def loop(self) -> None:
         tasks = [(self.heartbeat, self.config.heartbeat_every), (self.run_state, self.config.state_every),
                  (self.run_images, self.config.images_every), (self.run_ingress, self.config.ingress_every),
-                 (self.run_reflexes, 60), (self.run_approvals, 60), (self.client.flush, 10),
+                 (self.run_reflexes, 60), (self.run_approvals, 60), (self.run_previews, 30), (self.client.flush, 10),
                  (self.watch_ripost, 60)]
         due = {fn: 0.0 for fn, _ in tasks}
         while not self.stop.is_set():

@@ -13,8 +13,8 @@ Agent [Ripost](https://ripost.io) pour Kubernetes. Il lit l'état de votre clust
 ## Ce que l'agent peut faire, et ne peut pas faire
 
 - La liaison est **sortante uniquement** : l'agent appelle Ripost en HTTPS avec son jeton. Ripost ne se connecte jamais à votre cluster.
-- Son rôle Kubernetes est en **lecture seule**, limité aux objets qu'il lit (`chart/ripost-agent/templates/rbac.yaml`). Il ne lit jamais les Secrets. Il ne lit les journaux des pods que dans les espaces de noms que vous déclarez (`accessLogs`, `logPatterns`).
-- Par défaut, rien n'est modifié dans votre cluster. Une action n'est possible que si vous l'activez (`actions`), et Ripost ne peut qu'approuver une action que l'agent a lui-même proposée : il ne peut ni en inventer une, ni en changer la cible.
+- Son rôle Kubernetes est en **lecture seule**, limité aux objets qu'il lit (`chart/ripost-agent/templates/rbac.yaml`). Il ne lit jamais les Secrets, sauf ceux que vous nommez pour l'essai d'un correctif en espace séparé (`previews`), qu'il copie sans jamais les envoyer à Ripost. Il ne lit les journaux des pods que dans les espaces de noms que vous déclarez (`accessLogs`, `logPatterns`).
+- Par défaut, rien n'est modifié dans votre cluster. Une action n'est possible que si vous l'activez (`actions`), et Ripost ne peut qu'approuver une action que l'agent a lui-même proposée : il ne peut ni en inventer une, ni en changer la cible. Seule exception, si vous l'activez : l'essai d'un correctif en préprod (`previews`), où Ripost envoie un service et un commit, et rien d'autre ; l'agent ne déploie que l'image actuelle de ce service avec une autre étiquette, dans la préprod que vous avez déclarée, jamais en production.
 - **Filtrage avant envoi** : pour une erreur, ne sortent ni le corps des requêtes, ni les valeurs saisies, ni les variables locales, ni les paramètres SQL, ni les arguments des tâches, ni la chaîne de requête des URL ; les secrets sont masqués et les chaînes entre guillemets des messages d'exception aussi. Pour une alerte Falco, seuls quelques champs sortent (espace de noms, pod, conteneur, image, processus, adresse et port distants). Ne sortent jamais la ligne de commande, les arguments, les chemins de fichiers ni le message complet de Falco. Pour une faille d'image, seule la règle détectée sort, jamais la valeur d'un secret. Des journaux de l'ingress ne sortent que des comptes par tranche de 10 minutes : adresse, agent utilisateur, nombre de requêtes et quelques chemins sans chaîne de requête. D'un événement Sentry ne sortent ni l'utilisateur (sauf son identifiant), ni les cookies, ni le corps, ni les variables locales, ni les fils d'Ariane.
 
 ## Installation
@@ -94,6 +94,32 @@ falcosidekick:
 ```
 
 Si vous avez réglé `falco.token`, falcosidekick doit présenter l'en-tête `X-Ripost-Token`. Avec la sortie `webhook`, utilisez `customHeaders: "X-Ripost-Token:<jeton>"`.
+
+### Essayer un correctif en préprod
+
+Quand Ripost prépare un correctif sur une branche `ripost/hotfix-<n>` de votre dépôt, votre CI construit son image. L'agent l'essaie en préprod avant de la proposer pour la production :
+
+```yaml
+previews:
+  enabled: true
+  mode: replace                # ou isolated
+  modes: [replace, isolated]   # choix laissé au réglage du site dans Ripost
+  namespace: ripost-correctifs # espace des correctifs (isolated)
+  createNamespace: true
+  targets:
+    - service: authentification
+      namespace: preprod
+      deployment: auth
+      imageTag: "gha-{sha7}-dev"
+      http: {service: auth, port: 8000, checks: [/health]}
+      secrets: [auth-env]
+      configMaps: [auth-conf]
+```
+
+- **replace** : l'étiquette d'image du Deployment de préprod est remplacée le temps de l'essai, puis l'image d'origine est remise : à l'arrêt, à l'échéance (`ttlMinutes`), ou tout de suite si le service ne démarre pas. Si votre CI redéploie pendant l'essai, l'agent ne réécrit rien.
+- **isolated** : un pod copié dans l'espace des correctifs, que les Services de la préprod ne voient pas ; la préprod reste intacte et plusieurs essais peuvent avoir lieu en même temps. L'agent copie les seuls Secrets et ConfigMaps nommés, et ajoute l'espace de la préprod à la recherche DNS du pod. Les workers (ils prendraient les tâches de la préprod) et les volumes persistants n'y sont pas essayés. Vos règles réseau de préprod doivent laisser entrer cet espace.
+- **Votre CI** doit construire l'image des branches `ripost/hotfix-*` avec l'étiquette `imageTag` (`{sha}` ou `{sha7}` du commit), sans la déployer. L'agent attend l'image jusqu'à `waitMinutes`.
+- L'essai réussit si le service démarre, ne redémarre pas pendant `observeMinutes` et répond (moins de 500) aux contrôles `http.checks`. Pour ces contrôles, ouvrez le port du service en sortie de l'agent (`networkPolicy.extraEgressPorts`).
 
 ## Développement
 
