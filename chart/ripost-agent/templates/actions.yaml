@@ -94,8 +94,10 @@ subjects:
   - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
 {{- end }}
 {{- end }}
-{{- range $a.app }}
-{{- with .secret }}
+{{- $secrets := dict }}
+{{- range $a.app }}{{- with .secret }}{{- $_ := set $secrets (printf "%s/%s" .namespace .name) . }}{{- end }}{{- end }}
+{{- range $key, $secret := $secrets }}
+{{- with $secret }}
 ---
 # Clé d'une action de l'application : ce Secret seul, en lecture
 apiVersion: rbac.authorization.k8s.io/v1
