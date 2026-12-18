@@ -40,6 +40,8 @@ Réglages utiles (`chart/ripost-agent/values.yaml`) :
 | `apps.namespaces`, `apps.token` | Qui peut envoyer erreurs et événements de sécurité à l'agent |
 | `accessLogs.sources` | Pods de l'ingress dont l'agent lit les journaux d'accès |
 | `logPatterns` | Motifs cherchés dans les journaux de vos applications |
+| `errorHooks` | Applications prévenues d'une erreur reçue (assistant de support…) |
+| Clé `honeypot-token` du Secret | Ouvre `POST /honeypot` aux visites du piège de votre application (en-tête `X-Honeypot-Token`) |
 | `networkPolicy.extraEgressPorts` | Ports de sortie en plus de 443 et 6443 (agent dans le même cluster que Ripost, adresse interne) |
 | `reflexes` | Réflexes évalués dans le cluster : bannir une IP, redémarrer, relever la mémoire, relancer une tâche, appeler une action de l'application ; en `observation` (l'agent dit ce qu'il aurait fait), `validation` (il propose, vous approuvez dans Ripost) ou `auto` |
 | `actions` | Actions que les réflexes peuvent exécuter, toutes désactivées par défaut ; chacune crée son propre rôle Kubernetes, et rien de plus |

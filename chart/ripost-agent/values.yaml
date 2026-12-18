@@ -50,6 +50,14 @@ fallback:
   # Ou clé « fallback-webhooks » d'un Secret existant
   webhooks: []
 
+# Applications prévenues d'une erreur reçue (ex. assistant de support : pastille
+# sur le bouton d'aide). Résumé envoyé en POST : error_id, user_id, microservice,
+# status_code, error_category, request_path. Par défaut : erreurs ≥ 500 (ou hors
+# requête) d'un utilisateur identifié. Ouvrir le port du service dans
+# networkPolicy.extraEgressPorts.
+# - {name: assistant, url: "http://assistant.app.svc/api/v1/error-notification", min_status: 500, require_user: true}
+errorHooks: []
+
 # Réflexes évalués dans le cluster (observation seulement dans cette
 # version : l'agent dit ce qu'il aurait fait, sans agir). Format dans
 # ripost_agent/reflexes.py.

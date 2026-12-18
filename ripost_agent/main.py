@@ -8,6 +8,7 @@ Point d'entrée HTTP local (port 8080, jamais exposé hors du cluster) :
 - POST /falco            : alertes de falcosidekick ;
 - POST /logs             : erreurs des applications ;
 - POST /security-events  : événements de sécurité des applications ;
+- POST /honeypot         : visites du piège de l'application (X-Honeypot-Token) ;
 - POST /api/<projet>/envelope/ et /api/<projet>/store/ : SDK Sentry ;
 - GET  /errors/<error_id> et /errors?user_id= : erreurs du site lues dans
   Ripost (assistant technique d'une application), au travers de l'agent.
@@ -31,13 +32,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import __version__, actions, events, falco, ingress, reflexes, sentry, state
+from . import __version__, actions, events, falco, honeypot, ingress, reflexes, sentry, state
 from .client import Client, RipostError
 from .config import Config
 
 log = logging.getLogger("ripost-agent")
 MAX_BODY = 1024 * 1024
-ROUTES = {"/falco": "falco", "/logs": "logs", "/security-events": "security"}
+ROUTES = {"/falco": "falco", "/logs": "logs", "/security-events": "security", "/honeypot": "honeypot"}
+HOOK_TIMEOUT = 5
+_hooks_running = threading.BoundedSemaphore(8)
 SENTRY_ROUTE = re.compile(r"^/api/\d+/(envelope|store)/?$")
 
 
@@ -51,6 +54,7 @@ class Agent:
         self.kube = kube
         self.stop = threading.Event()
         self.health: Dict[str, Any] = {"state": {}, "images": {}, "falco": {"received": 0, "last_at": None},
+                                       "honeypot": {"received": 0, "last_at": None},
                                        "logs": {"received": 0, "last_at": None},
                                        "security": {"received": 0, "last_at": None},
                                        "sentry": {"received": 0, "last_at": None}, "ingress": {}}
@@ -63,6 +67,7 @@ class Agent:
         self.reflexes_error = None
         self.executor = actions.Executor(kube, config.actions)
         self.pending_path = os.path.join(config.spool_dir, "proposals.json")
+        self.tokens = honeypot.Tokens(os.path.join(config.spool_dir, "honeypot-tokens.json"))
         try:
             rules = reflexes.compile_rules(config.reflexes, self.executor.enabled)
         except (reflexes.RuleError, ValueError) as e:
@@ -291,12 +296,41 @@ class Agent:
         except RipostError as e:
             return (404 if "HTTP 404" in str(e) else 502), {"error": str(e)[:200]}
 
+    def call_hooks(self, error: Dict[str, Any]) -> int:
+        """Prévient les applications déclarées d'une erreur reçue (hors du chemin de la réponse)"""
+        response = error.get("response") if isinstance(error.get("response"), dict) else {}
+        status_code = response.get("status_code")
+        user_id = error.get("user_id")
+        summary = {"error_id": error.get("error_id"), "user_id": user_id, "microservice": error.get("microservice"),
+                   "status_code": status_code, "error_category": error.get("error_category"),
+                   "request_path": (error.get("request") or {}).get("path") if isinstance(error.get("request"), dict)
+                   else None}
+        called = 0
+        for hook in self.config.error_hooks:
+            if hook.get("require_user", True) and user_id is None:
+                continue
+            minimum = hook.get("min_status", 500)
+            if minimum and status_code is not None and int(status_code) < int(minimum):
+                continue
+            if not _hooks_running.acquire(blocking=False):
+                log.warning("crochet %s : trop d'appels en cours, erreur non signalée", hook.get("name"))
+                continue
+            threading.Thread(target=_call_hook, args=(hook, summary), daemon=True).start()
+            called += 1
+        return called
+
     def receive(self, source: str, payload: Any) -> bool:
         if source == "falco":
             # Le nom d'hôte d'un pod est son nom
             event = falco.normalize(payload, own_pod=os.getenv("HOSTNAME", ""))
         elif source == "logs":
             event = events.error(payload)
+            if event and self.config.error_hooks:
+                self.call_hooks(event["payload"])
+        elif source == "honeypot":
+            event = honeypot.normalize(payload, self.config.cluster or "cluster")
+            if event:
+                self.tokens.remember(event["details"]["jeton"], event.get("ip"))
         elif (self.config.ingress_sources and isinstance(payload, dict)
               and payload.get("microservice") == "ingress"):
             # L'agent lit l'ingress lui-même : un relevé fait ailleurs serait compté deux fois
@@ -304,10 +338,12 @@ class Agent:
             return True
         else:
             event = events.security(payload)
+            if event:
+                event = self.tokens.enrich(event)
         if event is None:
             return False
         self.client.queue([event])
-        if source == "security":
+        if source in ("security", "honeypot"):
             self.reflexes.add(event)
         self.health[source] = {**self.health[source], "received": self.health[source]["received"] + 1,
                                "last_at": _now()}
@@ -335,6 +371,18 @@ class Agent:
                             self.health[name]["error"] = _now()
                     due[fn] = time.monotonic() + every
             self.stop.wait(2)
+
+
+def _call_hook(hook: Dict[str, Any], summary: Dict[str, Any]) -> None:
+    try:
+        request = urllib.request.Request(hook["url"], data=json.dumps(summary).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=HOOK_TIMEOUT):
+            pass
+    except Exception as e:  # noqa: BLE001
+        log.info("crochet %s : appel impossible (%s)", hook.get("name"), type(e).__name__)
+    finally:
+        _hooks_running.release()
 
 
 def _now() -> str:
@@ -384,9 +432,16 @@ def make_handler(agent: Agent):
             source = ROUTES.get(self.path)
             if source is None:
                 return self._reply(404, {"error": "not_found"})
-            expected = agent.config.falco_token if source == "falco" else agent.config.ingest_token
-            if expected and not hmac.compare_digest(self.headers.get("X-Ripost-Token", ""), expected):
-                return self._reply(401, {"error": "token"})
+            if source == "honeypot":
+                expected = agent.config.honeypot_token
+                if not expected:
+                    return self._reply(404, {"error": "not_found"})
+                if not hmac.compare_digest(self.headers.get("X-Honeypot-Token", ""), expected):
+                    return self._reply(401, {"error": "token"})
+            else:
+                expected = agent.config.falco_token if source == "falco" else agent.config.ingest_token
+                if expected and not hmac.compare_digest(self.headers.get("X-Ripost-Token", ""), expected):
+                    return self._reply(401, {"error": "token"})
             length = int(self.headers.get("Content-Length") or 0)
             if length <= 0 or length > MAX_BODY:
                 return self._reply(413 if length > MAX_BODY else 400, {"error": "body"})

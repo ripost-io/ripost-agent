@@ -32,6 +32,9 @@ spec:
             - name: RIPOST_INGEST_TOKEN
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: ingest-token, optional: true}}
             # Webhooks de secours (Slack), séparés par des virgules : prévenus si Ripost se tait
+            # Jeton du piège de l'application (POST /honeypot) ; absent : entrée fermée
+            - name: RIPOST_HONEYPOT_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: honeypot-token, optional: true}}
             - name: RIPOST_FALLBACK_WEBHOOKS
               valueFrom: {secretKeyRef: {name: {{ include "ripost-agent.secret" . }}, key: fallback-webhooks, optional: true}}
             - {name: RIPOST_FALLBACK_AFTER, value: {{ .Values.fallback.afterSeconds | quote }}}
@@ -49,6 +52,7 @@ spec:
             - {name: RIPOST_LOG_PATTERNS, value: {{ .Values.logPatterns | toJson | quote }}}
             - {name: RIPOST_REFLEXES, value: {{ .Values.reflexes | toJson | quote }}}
             - {name: RIPOST_ACTIONS, value: {{ .Values.actions | toJson | quote }}}
+            - {name: RIPOST_ERROR_HOOKS, value: {{ .Values.errorHooks | toJson | quote }}}
           ports:
             - {name: http, containerPort: 8080}
           # Sonde par commande : indépendante des NetworkPolicy du cluster
